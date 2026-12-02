@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"runtime"
 	"sync"
 )
 
@@ -161,6 +162,8 @@ type PK3RuleJSON struct {
 
 var cfg Config
 
+// defaultConfig is the template written when config.json is missing on
+// Windows; defaultConfigLinux (below) is the Linux one. defaultConfigFor picks.
 const defaultConfig = `{
   "listen": "0.0.0.0:8788",
   "token": "CHANGE_ME_MIN_32_RANDOM_CHARS",
@@ -230,6 +233,78 @@ const defaultConfig = `{
 }
 `
 
+// defaultConfigLinux: same structure, Linux paths; no VB-CABLE / Windows
+// default-device check (audio_input empty = silence monitor off until set to
+// the OBS input carrying the stream audio, e.g. a PulseAudio/PipeWire monitor).
+const defaultConfigLinux = `{
+  "listen": "0.0.0.0:8788",
+  "token": "CHANGE_ME_MIN_32_RANDOM_CHARS",
+
+  "et_path": "/opt/etlegacy/wolftv",
+  "et_exe_name": "wolftv",
+  "et_args": [
+    "+set", "fs_homepath", "/home/wolftv/.etlegacy",
+    "+set", "r_fullscreen", "0",
+    "+set", "com_maxfps", "125",
+    "+set", "s_volume", "0.5",
+    "+set", "name", "^7Wolf^1TV ^8Bot",
+    "+set", "cl_wtvPort", "8790",
+    "+set", "cl_wtvTitle", "WolfTV-1"
+  ],
+  "resolution": "1080p",
+
+  "obs_path": "/usr/bin/obs",
+  "obs_addr": "127.0.0.1:4455",
+  "obs_password": "",
+  "obs_browser_input": "Wolffiles Overlay",
+  "kill_obs_on_stop": false,
+
+  "scene_live": "Live",
+  "scene_replay": "Replay",
+  "scene_standby": "Standby",
+
+  "pipe_addr": "127.0.0.1:8790",
+
+  "replay_enabled": false,
+  "replay_pipe_addr": "127.0.0.1:8791",
+  "replay_profile": "wolftv-replay",
+  "live_homepath": "",
+  "replay_demo_dir": "wtvdemos",
+
+  "dir_min_sec": 120,
+  "dir_max_sec": 300,
+  "prefer_humans": true,
+  "spec_delay_sec": 5,
+  "post_connect_exec": [],
+
+  "watch_name": "WolfTV Bot",
+  "watch_interval_sec": 60,
+  "watch_fail_limit": 3,
+  "tele_timeout_sec": 30,
+  "skip_empty": true,
+
+  "audio_input": "",
+  "audio_silence_sec": 30,
+  "audio_autofix": false,
+  "win_expect_default": "",
+
+  "rotate_pk3_clear": false,
+  "rotate_pk3_homepath": "",
+  "rotate_pk3_rules": [],
+
+  "disk_path": "",
+  "log_file": "wolffiles-agent.log"
+}
+`
+
+// defaultConfigFor returns the config template for an OS.
+func defaultConfigFor(goos string) string {
+	if goos == "windows" {
+		return defaultConfig
+	}
+	return defaultConfigLinux
+}
+
 // configPath is where config.json was read from; director.json (the runtime,
 // panel-editable director settings) is written next to it.
 var configPath = "config.json"
@@ -255,7 +330,7 @@ func loadConfig() {
 	configPath = path
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		if werr := os.WriteFile(path, []byte(defaultConfig), 0644); werr != nil {
+		if werr := os.WriteFile(path, []byte(defaultConfigFor(runtime.GOOS)), 0644); werr != nil {
 			log.Fatalf("config: %s fehlt und konnte nicht angelegt werden: %v", path, werr)
 		}
 		log.Printf("config: %s fehlte -- eine Vorlage wurde erstellt.", path)

@@ -1,0 +1,131 @@
+{
+  "_comment_linux": "Linux variant of config.example.json. Paths are examples -- point et_path at your WolfTV client binary and et_exe_name at its process name (used for the name-based kill of a hung ET). The Windows default-playback-device check does not exist on Linux (win_expect_default is ignored); for the silence monitor set audio_input to the OBS input that carries the stream audio, e.g. a PulseAudio/PipeWire monitor source.",
+  "listen": "0.0.0.0:8788",
+  "token": "CHANGE_ME_LONG_RANDOM_TOKEN",
+  "et_path": "/opt/etlegacy/wolftv",
+  "et_exe_name": "wolftv",
+  "_comment_et_args": "Pin every cvar the live instance depends on here: command-line +set is applied AFTER the config file is exec'd, which makes the live instance immune to what the replay instance (same homepath, same etconfig.cfg) persists. s_initsound / cl_wtvFallback / db_mode are pinned for exactly that reason -- the replay instance forces them to 0/0/1.",
+  "et_args": [
+    "+set",
+    "fs_homepath",
+    "/home/wolftv/.etlegacy",
+    "+set",
+    "fs_game",
+    "silent",
+    "+set",
+    "cl_wtvPort",
+    "8790",
+    "+set",
+    "cl_wtvTitle",
+    "WolfTV-1",
+    "+set",
+    "cl_wtvDemo",
+    "1",
+    "+set",
+    "cl_wtvFallback",
+    "1",
+    "+set",
+    "s_initsound",
+    "1",
+    "+set",
+    "db_mode",
+    "2"
+  ],
+  "_comment_resolution": "Stream resolution preset: 720p | 1080p | 1440p | 2160p. Translated into +set r_mode -1 / r_customwidth / r_customheight for BOTH the live and replay instance, so you don't hand-edit those. Explicit r_custom* in et_args always wins (and is logged once). Unknown value -> warns and falls back to 1080p. Omit or leave empty to drive resolution purely from et_args.",
+  "resolution": "1080p",
+  "obs_path": "/usr/bin/obs",
+  "obs_addr": "127.0.0.1:4455",
+  "obs_password": "CHANGE_ME_OBS_WEBSOCKET_PASSWORD",
+  "kill_obs_on_stop": false,
+  "scene_live": "Live",
+  "scene_replay": "Replay",
+  "scene_standby": "Standby",
+  "pipe_addr": "127.0.0.1:8790",
+  "audio_input": "",
+  "audio_silence_sec": 30,
+  "audio_autofix": false,
+  "_comment_rotate_pk3": "Per-rotation pk3 cleanup so the shared homepath does not fill with auto-downloaded maps. rotate_pk3_clear enables it; rotate_pk3_homepath defaults to live_homepath. Each rule targets one folder under the homepath with a mode: 'whitelist' keeps only the listed files (delete rest); 'blacklist' deletes only the listed ones. etmain is hardcoded off-limits regardless of config. Sequence per rotation: ET (and any warm replay instance) is shut down -> per-folder rules run -> ET restarts on the new server. Because this forces the kill+start path, expect the seamless pipeline 'connect' switch to be replaced by a ~10-15s black between servers.",
+  "rotate_pk3_clear": false,
+  "rotate_pk3_homepath": "",
+  "rotate_pk3_rules": [
+    {
+      "folder": "dlcache",
+      "mode": "blacklist",
+      "list": []
+    },
+    {
+      "folder": "nq",
+      "mode": "whitelist",
+      "list": [
+        "nq_v1.2.9_3.pk3",
+        "nq_b_v1.2.9_6.pk3"
+      ]
+    },
+    {
+      "folder": "jaymod",
+      "mode": "whitelist",
+      "list": [
+        "jaymod-2.2.0.pk3"
+      ]
+    },
+    {
+      "folder": "silent",
+      "mode": "whitelist",
+      "list": [
+        "silent-0.9.0.pk3",
+        "zzz_merged_v1.pk3"
+      ]
+    },
+    {
+      "folder": "nitmod",
+      "mode": "whitelist",
+      "list": [
+        "nitmod_2.3.5.pk3",
+        "x_nitmod_skin.2.7.pk3"
+      ]
+    }
+  ],
+  "disk_path": "",
+  "_comment_hang_protection": "The agent must never hang on a wedged ET, OBS or HTTP client. pipe_timeout_sec: deadline for every pipe write and query round-trip; a write that cannot complete in time means the ET client stopped servicing its socket -> it is marked hung, killed and relaunched by the watchdog (tele_timeout_sec of total silence on the pipe does the same). pipe_keepalive_sec: TCP keepalive on the pipe connections. http_handler_timeout_sec: a normal HTTP route answers 503 after this instead of holding the client (/start, /switch, /stop get 3 min); needs a restart. liveness_stall_sec: if the director, a pipeline loop or the watchdog stops ticking for this long, the agent writes hang-<time>.log (all goroutine stacks) next to the executable and exits with code 3 so the supervisor (Task Scheduler RestartOnFailure) restarts it.",
+  "pipe_timeout_sec": 5,
+  "pipe_keepalive_sec": 15,
+  "http_handler_timeout_sec": 10,
+  "liveness_stall_sec": 60,
+  "dir_min_sec": 120,
+  "dir_max_sec": 300,
+  "_comment_replay": "Second ET instance that plays recorded demos while the live instance keeps streaming. Everything below is inert unless replay_enabled is true; a replay failure never touches the live broadcast. Fields prefixed with _comment are ignored by the parser (JSON has no comments).",
+  "replay_enabled": true,
+  "_comment_replay_homepath": "There is no replay_homepath any more. The replay instance runs under the SAME fs_homepath as the live instance -- that is where the maps and the mod pk3s the demos reference were downloaded to; a separate, empty homepath fails playback with a checksum error. The two are separated by ET profile (replay_profile) instead.",
+  "_comment_replay_pipe_addr": "The replay instance's own cl_wtvPort control pipe (different port from pipe_addr).",
+  "replay_pipe_addr": "127.0.0.1:8791",
+  "_comment_replay_profile": "cl_profile for the replay instance: keeps its profile.pid and its startup config exec out of the live instance's way inside the shared homepath.",
+  "replay_profile": "wolftv-replay",
+  "_comment_replay_idle_stop_sec": "Keep the replay instance warm this long after a replay finishes (ET start is slow), then stop it.",
+  "replay_idle_stop_sec": 300,
+  "_comment_replay_window": "Seconds of demo shown before/after the highlight, and the slow-motion playback speed (timescale, <1 = slow-mo).",
+  "replay_pre_sec": 8,
+  "replay_post_sec": 5,
+  "replay_speed": 0.4,
+  "_comment_replay_seek_timescale": "Fast-forward timescale used to seek to the highlight before dropping into slow motion.",
+  "replay_seek_timescale": 8,
+  "_comment_replay_seek_mode": "How the replay seeks to the highlight. 'timescale' (default, known-working) plays at replay_seek_timescale for a wall-clock-estimated duration. 'fastforward' uses the client's parse-level fastforward command (accurate, near-instant) -- better on paper but pending a live A/B.",
+  "replay_seek_mode": "timescale",
+  "replay_title": "WolfTV-Replay",
+  "_comment_replay_locate": "The client writes demos into ONE root under fs_homepath, one sub-directory per mod (<root>/<mod>/wtv_<map>_<svtime>.dm_84), and loads them back with 'wtvdemo <mod>/<file>'. replay_demo_dir must match the client's cl_wtvDemoPath (default wtvdemos). live_homepath auto-detects from et_args (+set fs_homepath) and is also the homepath the replay instance runs under; set it here if it is not in et_args. There is no fs_game field any more: each demo segment reports the mod that recorded it (as its own field and as the directory of the reported path), and the replay instance is launched with THAT mod (restarted if the warm instance runs a different one).",
+  "live_homepath": "",
+  "replay_demo_dir": "wtvdemos",
+  "_comment_dry_run": "Exercise the whole replay orchestration WITHOUT spawning ET or touching OBS (every command/scene-cut/wait is logged). Also settable with the -dry-run CLI flag.",
+  "dry_run": false,
+  "_comment_twitch": "Twitch integration (README has the one-time authorization flow). Inert unless twitch_enabled. A Twitch failure never disturbs the broadcast or blocks a switch. Get client_id/client_secret from dev.twitch.tv/console/apps and mint refresh_token once with scope channel:manage:broadcast. broadcaster_id is resolved from the token if blank. Title placeholders: {map} {server} (hostname, colour codes stripped) {serverip} {mod} {players}; unknown tokens render empty; the title is capped at 140 chars on a word boundary and the whole '/connect {serverip}' tail is dropped rather than showing a half-written IP.",
+  "twitch_enabled": false,
+  "twitch_client_id": "",
+  "twitch_client_secret": "",
+  "twitch_refresh_token": "",
+  "twitch_broadcaster_id": "",
+  "twitch_title_template": "Wolffiles.eu 24/7 ET | {map} @ {server} | /connect {serverip}",
+  "_comment_twitch_markers": "twitch_markers_enabled drops a stream marker in the VOD when a replay airs (auto or manual). twitch_marker_highlights additionally marks high-value highlights (triple kill and up) even without a replay -- default off so markers don't flood. Markers are rate-limited and only created while actually live.",
+  "twitch_markers_enabled": true,
+  "twitch_marker_highlights": false,
+  "_comment_director": "The automatic replay director's runtime settings (auto_replay on/off, heat weighting, lull threshold, min interval, min highlight age, per-map cap, playback window) are NOT here -- they live in director.json next to this file so they can be tuned live via POST /director/config without editing this hand-maintained file. director.json is created on first update; see the README. auto_replay defaults to false.",
+  "win_expect_default": ""
+}

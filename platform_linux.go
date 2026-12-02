@@ -6,6 +6,7 @@ package main
 // Selected automatically by the Go build tag on `go build` for Linux.
 
 import (
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -58,3 +59,22 @@ func killProcessByNameExcept(exeName string, keepPID int) error {
 
 // disableQuickEdit is a Windows console concern; nothing to do on Linux.
 func disableQuickEdit() (changed bool, err error) { return false, nil }
+
+func isTerminal(f *os.File) bool {
+	fi, err := f.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+}
+
+// setConsoleTitle sets the terminal title via an OSC escape, only when stdout
+// is a terminal (never into a redirected log / journal).
+func setConsoleTitle(s string) {
+	if !isTerminal(os.Stdout) {
+		return
+	}
+	if console != nil {
+		fmt.Fprintf(console, "\033]0;%s\007", s)
+	}
+}
+
+// consoleInteractive reports whether stdin is a terminal.
+func consoleInteractive() bool { return isTerminal(os.Stdin) }

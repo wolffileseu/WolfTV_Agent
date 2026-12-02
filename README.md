@@ -35,6 +35,7 @@ One Go binary, Windows and Linux, no runtime dependencies.
 
 - [Features](#features)
 - [Quick start](#quick-start)
+- [Console commands](#console-commands) — type into the agent window
 - [HTTP API](#http-api)
 - [Configuration](#configuration)
 - [Reliability](#reliability) — hang protection, crash restart, autostart
@@ -64,6 +65,9 @@ One Go binary, Windows and Linux, no runtime dependencies.
   `snd_restart` on silence; checks the Windows default playback device.
 - **Live config** — `/reload` applies most settings without a restart;
   `/restart` re-execs the agent while the broadcast keeps running.
+- **Console commands** — type `status`, `follow 3`, `exec snd_restart`,
+  `switch <ip:port>` … straight into the agent window; the window title shows
+  the live state (`LIVE | oasis @ 1.2.3.4:27960 | streaming`).
 - **Extras** — Twitch title + stream markers, per-rotation pk3 cleanup,
   CPU/RAM/GPU/disk/network stats, OBS preview screenshots.
 
@@ -72,15 +76,17 @@ One Go binary, Windows and Linux, no runtime dependencies.
 1. **Download** `wolftv-agent.exe` (Windows) or `wolftv-agent` (Linux) from the
    [latest release](https://github.com/wolffileseu/WolfTV_Agent/releases/latest)
    into the install directory, e.g. `C:\wolffiles_agent`.
-2. **Configure:** copy [`config.example.json`](config.example.json) to
-   `config.json` and set at least `token` (long random string, shared with the
+2. **Configure:** copy [`config.example.json`](config.example.json) (Windows)
+   or [`config.example.linux.json`](config.example.linux.json) (Linux) to
+   `config.json` — or just start the agent once: it writes an OS-specific
+   template and exits — and set at least `token` (long random string, shared with the
    panel), `et_path`, `obs_password` and the scene names. Keys starting with
    `_comment` are documentation and ignored.
 3. **Run** it next to `config.json`:
    ```sh
    wolftv-agent.exe            # Windows
    ./wolftv-agent              # Linux
-   wolftv-agent --version      # prints e.g. v1.0.4
+   wolftv-agent --version      # prints e.g. v1.1.0
    ```
 4. **Autostart** on Windows: see [Autostart](#autostart-windows-task-scheduler).
 5. **Point the panel** at `http://<host>:8788` with the same token.
@@ -88,6 +94,34 @@ One Go binary, Windows and Linux, no runtime dependencies.
 **Requirements:** OBS 28+ (obs-websocket built in), the patched WolfTV /
 ET:Legacy client that speaks the WTV pipeline protocol, and an audio loopback
 (e.g. VB-CABLE) if you use the silence monitor.
+
+## Console commands
+
+The agent window is a small command line: type a command and press Enter.
+Every command runs through the same handler as the matching HTTP call (same
+checks, same log lines) on its own goroutine, so a slow `switch` never blocks
+the agent; each typed line is logged as `console: > …`.
+
+| Command | Does |
+|---|---|
+| `status` | broadcast, server/map, pipeline, OBS, audio, loop health |
+| `players` | roster of the current server (`<- camera` marks the followed one) |
+| `follow <slot>` | point the camera at a player slot |
+| `exec <command>` | send a console command to the live ET (`exec snd_restart`) |
+| `scene live\|replay\|standby` | switch the OBS scene |
+| `switch <ip:port> [...]` / `start <ip:port> [...]` | switch server / launch and stream |
+| `stop yes` | stop ET and the stream (needs the `yes`) |
+| `replay stop` | abort a running replay |
+| `reload` / `restart` | re-read `config.json` / re-exec the agent (ET keeps running) |
+| `log [n]` | last *n* log lines |
+| `version`, `help` | |
+
+The **window title** always shows the current state, e.g.
+`WolfTV Agent v1.1.0 | LIVE | oasis @ 1.2.3.4:27960 | streaming` — also handy
+in the taskbar. On Windows the `.exe` carries the WolfTV icon. Text can still be
+copied via *Alt+Space → Edit → Mark* (QuickEdit is off, see
+[Hang protection](#hang-protection)). On Linux the commands work when the agent
+runs in a terminal; as a service without a terminal they are simply off.
 
 ## HTTP API
 
@@ -569,7 +603,11 @@ Windows binaries for every `v*` tag and attaches them to a GitHub release.
 ## Platform notes
 
 - `platform_windows.go` / `platform_linux.go` — process control (`taskkill` /
-  `pkill`), console handling, default disk volume.
+  `pkill`), console handling and title, default disk volume.
+- The Windows icon is `rsrc_windows_amd64.syso` (committed, linked
+  automatically), generated from `docs/assets/wolftv-icon.png` by the
+  stdlib-only [`tools/winicon`](tools/winicon) — `go generate ./...` after
+  changing the icon.
 - System stats via [gopsutil](https://github.com/shirou/gopsutil), cross-platform.
 - The audio **silence** monitor reads OBS levels and works on both; the
   default-playback-**device** check is Windows-only (Linux stub).

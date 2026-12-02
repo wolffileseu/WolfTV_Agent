@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"syscall"
 	"time"
+	"unsafe"
 )
 
 // killProcessByName terminates all processes with the given image name.
@@ -65,4 +66,26 @@ func disableQuickEdit() (changed bool, err error) {
 		return false, e
 	}
 	return true, nil
+}
+
+var procSetConsoleTitleW = syscall.NewLazyDLL("kernel32.dll").NewProc("SetConsoleTitleW")
+
+// setConsoleTitle sets the console window title (no-op without a console).
+func setConsoleTitle(s string) {
+	p, err := syscall.UTF16PtrFromString(s)
+	if err != nil {
+		return
+	}
+	_, _, _ = procSetConsoleTitleW.Call(uintptr(unsafe.Pointer(p)))
+}
+
+// consoleInteractive reports whether stdin is a console window (so typed
+// commands can arrive).
+func consoleInteractive() bool {
+	h, err := syscall.GetStdHandle(syscall.STD_INPUT_HANDLE)
+	if err != nil {
+		return false
+	}
+	var mode uint32
+	return syscall.GetConsoleMode(h, &mode) == nil
 }

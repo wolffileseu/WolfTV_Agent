@@ -592,6 +592,7 @@ func main() {
 	if logOpenErr != nil {
 		log.Println("log: cannot open", cfg.LogFile, logOpenErr)
 	}
+	consoleOut = console // command answers go through the non-blocking console
 	switch {
 	case quickEditErr != nil:
 		log.Println("console: could not disable QuickEdit:", quickEditErr)
@@ -642,6 +643,11 @@ func main() {
 	route("/director/status", handleDirectorStatus, fast)
 	route("/twitch/status", handleTwitchStatus, fast)
 	log.Println(startupBanner(cfg.Listen))
+	goGuarded("console-title", titleLoop) // live status in the window title
+	if consoleInteractive() {
+		goGuarded("console-input", func() { consoleInputLoop(os.Stdin) })
+		log.Println("console: type 'help' and press Enter for commands")
+	}
 	// serveWithRetry (not ListenAndServe) so a /restart handoff can rebind the
 	// port once the previous process releases it.
 	err := serveWithRetry(cfg.Listen, nil)
