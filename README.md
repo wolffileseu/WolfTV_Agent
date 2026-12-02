@@ -16,7 +16,7 @@
 broadcast for *Wolfenstein: Enemy Territory*. It runs on the streaming machine,
 supervises a patched ET client and OBS, directs the camera, airs slow-motion
 replays, and exposes a small HTTP API for the
-[WolfTV panel](https://github.com/wolffileseu/wolftv-panel).
+[WolfTV panel](https://github.com/wolffileseu/WolfTV_Web).
 
 ```mermaid
 flowchart LR
