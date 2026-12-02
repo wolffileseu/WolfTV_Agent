@@ -308,6 +308,11 @@ func (in *instance) onPipeHung(reason string) {
 	in.lastHungReason = reason
 	in.mu.Unlock()
 	log.Printf("pipeline[%s]: client HUNG (%s) -- killing ET for a clean relaunch", in.name, reason)
+	if in == st {
+		alertEvent("hang", "ET client hung ("+reason+") — killed, watchdog relaunches it")
+	} else {
+		stats.add("hang-" + in.name)
+	}
 	in.killHung()
 	if in == st {
 		kickWatchdog()

@@ -368,6 +368,8 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	resp["liveness"] = lv
 	resp["console_dropped_lines"] = console.droppedTotal()
+	resp["update"] = updateStatus()
+	resp["alerts"] = map[string]any{"enabled": cfg.AlertWebhookURL != "", "counters": alerts.counters(), "events_today": stats.snapshot()}
 	if lc := getLastCrash(); lc != nil {
 		resp["last_crash"] = map[string]any{
 			"time":          lc.Time.Format(time.RFC3339),
@@ -583,7 +585,7 @@ func main() {
 	sink := logSink{console: console}
 	var logOpenErr error
 	if cfg.LogFile != "" {
-		if f, err := os.OpenFile(cfg.LogFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644); err == nil {
+		if f, err := openRotating(cfg.LogFile, int64(cfg.LogMaxMB)<<20, cfg.LogKeep); err == nil {
 			sink.file = f
 		} else {
 			logOpenErr = err
@@ -643,8 +645,21 @@ func main() {
 	route("/director/config", handleDirectorConfig, fast)
 	route("/director/status", handleDirectorStatus, fast)
 	route("/twitch/status", handleTwitchStatus, fast)
+	route("/update", handleUpdate, fast)
+	route("/alerts/test", handleAlertTest, slowHandlerTimeout)
+	route("/update/install", handleUpdateInstall, slowHandlerTimeout)
 	log.Println(startupBanner(cfg.Listen))
-	goGuarded("console-title", titleLoop)     // live status in the window title
+	goGuarded("console-title", titleLoop) // live status in the window title
+	goGuarded("health-alerts", healthAlertLoop)
+	goGuarded("daily-summary", dailySummaryLoop)
+	goGuarded("update-check", updateLoop)
+	goGuarded("update-cleanup", cleanupOldBinary)
+	startMsg := "agent " + version + " started"
+	if r := os.Getenv("WTV_RESTART_REASON"); r != "" {
+		startMsg += " (" + r + ")"
+		os.Unsetenv("WTV_RESTART_REASON")
+	}
+	alertEvent("start", startMsg)
 	goGuarded("console-icon", setConsoleIcon) // WolfTV icon on the console window (Windows; silent)
 	if consoleInteractive() {
 		log.Println("console: type 'help' and press Enter for commands (Up/Down = history)")

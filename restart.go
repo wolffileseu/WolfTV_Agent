@@ -31,12 +31,19 @@ func reexec() error {
 	if err != nil {
 		return err
 	}
+	return reexecAs(exe, "restart")
+}
+
+// reexecAs starts exe as the replacement; reason reaches the new process (its
+// start alert says why it started) via WTV_RESTART_REASON.
+func reexecAs(exe, reason string) error {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return err
 	}
 	cmd := exec.Command(exe, os.Args[1:]...)
 	cmd.Dir = cwd
+	cmd.Env = append(os.Environ(), "WTV_RESTART_REASON="+reason)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr

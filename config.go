@@ -99,7 +99,22 @@ type Config struct {
 	LivenessStallSec      int  `json:"liveness_stall_sec"`       // a core loop silent this long -> goroutine dump + exit 3 (60)
 	SkipEmpty             bool `json:"skip_empty"`
 
-	LogFile string `json:"log_file"` // "" = console only, default "wolffiles-agent.log"
+	LogFile  string `json:"log_file"`   // "" = console only, default "wolffiles-agent.log"
+	LogMaxMB int    `json:"log_max_mb"` // rotate the log file at this size (20)
+	LogKeep  int    `json:"log_keep"`   // rotated files kept: <log>.1 .. <log>.N (5)
+
+	// --- alerts: Discord webhook ---------------------------------------------
+	// Never on the hot path: alerts are queued and posted by their own
+	// goroutine with a short HTTP timeout; a dead webhook only costs a log line.
+	AlertWebhookURL   string `json:"alert_webhook_url"`   // Discord webhook URL; "" = alerts off
+	AlertName         string `json:"alert_name"`          // shown in every alert; "" = host name
+	AlertCooldownSec  int    `json:"alert_cooldown_sec"`  // the same alert at most once per this (300)
+	AlertGraceSec     int    `json:"alert_grace_sec"`     // a state problem must last this long before it alerts (60)
+	AlertDailySummary bool   `json:"alert_daily_summary"` // also post the midnight summary to the webhook
+
+	// --- self-update from GitHub releases --------------------------------------
+	UpdateMode       string `json:"update_mode"`        // "notify" (default): check + report; "auto": also install; "off"
+	UpdateCheckHours int    `json:"update_check_hours"` // how often to check (6)
 
 	// --- Twitch integration -------------------------------------------------
 	// All inert unless twitch_enabled. A Twitch failure must NEVER disturb the
@@ -229,7 +244,10 @@ const defaultConfig = `{
   "rotate_pk3_rules": [],
 
   "disk_path": "",
-  "log_file": "wolffiles-agent.log"
+  "log_file": "wolffiles-agent.log",
+
+  "alert_webhook_url": "",
+  "update_mode": "notify"
 }
 `
 
@@ -293,7 +311,10 @@ const defaultConfigLinux = `{
   "rotate_pk3_rules": [],
 
   "disk_path": "",
-  "log_file": "wolffiles-agent.log"
+  "log_file": "wolffiles-agent.log",
+
+  "alert_webhook_url": "",
+  "update_mode": "notify"
 }
 `
 
@@ -396,6 +417,21 @@ func applyDefaults(c *Config, warn bool) {
 	def(&c.PipeKeepAliveSec, 15)
 	def(&c.HTTPHandlerTimeoutSec, 10)
 	def(&c.LivenessStallSec, 60)
+	def(&c.LogMaxMB, 20)
+	def(&c.LogKeep, 5)
+	def(&c.AlertCooldownSec, 300)
+	def(&c.AlertGraceSec, 60)
+	def(&c.UpdateCheckHours, 6)
+	switch c.UpdateMode {
+	case "notify", "auto", "off":
+	case "":
+		c.UpdateMode = "notify"
+	default:
+		if warn {
+			log.Printf("config: update_mode %q unknown (notify|auto|off) -- using notify", c.UpdateMode)
+		}
+		c.UpdateMode = "notify"
+	}
 	if c.LogFile == "" {
 		c.LogFile = "wolffiles-agent.log"
 	}

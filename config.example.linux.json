@@ -91,6 +91,21 @@
   "pipe_keepalive_sec": 15,
   "http_handler_timeout_sec": 10,
   "liveness_stall_sec": 60,
+
+  "_comment_log": "log_file is rotated by size: at log_max_mb MB it becomes <log>.1 (older ones shift to .2 .. .log_keep, the oldest is deleted). log_max_mb and log_keep need a restart.",
+  "log_max_mb": 20,
+  "log_keep": 5,
+
+  "_comment_alerts": "Optional Discord alerts. alert_webhook_url: a Discord channel webhook (Channel settings -> Integrations -> Webhooks -> New webhook -> Copy URL); empty = off. Sent on: agent start/restart, crash, liveness stall, hung ET, ET relaunched by the watchdog, update available/installed/failed, and -- once a problem has lasted alert_grace_sec -- stream not live, OBS unreachable, ET/pipeline down, no stream audio, each with one 'recovered' message. The same alert is sent at most once per alert_cooldown_sec. alert_name labels every message (empty = host name). alert_daily_summary also posts the midnight summary (always written to the log). Test with 'alert test' in the console or POST /alerts/test. All live via /reload.",
+  "alert_webhook_url": "",
+  "alert_name": "",
+  "alert_cooldown_sec": 300,
+  "alert_grace_sec": 60,
+  "alert_daily_summary": false,
+
+  "_comment_update": "Self-update from GitHub releases. update_mode: 'notify' (default) checks every update_check_hours and reports a newer release in the log, /status, /update and an alert; 'auto' also installs it; 'off' never checks on its own. Installing ('update install' in the console, POST /update/install, or auto) downloads the binary, verifies it against the release's SHA256SUMS, checks it runs and reports the release tag, swaps it in and restarts -- the live ET keeps running. Live via /reload.",
+  "update_mode": "notify",
+  "update_check_hours": 6,
   "dir_min_sec": 120,
   "dir_max_sec": 300,
   "_comment_replay": "Second ET instance that plays recorded demos while the live instance keeps streaming. Everything below is inert unless replay_enabled is true; a replay failure never touches the live broadcast. Fields prefixed with _comment are ignored by the parser (JSON has no comments).",

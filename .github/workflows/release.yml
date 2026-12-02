@@ -22,9 +22,12 @@ jobs:
           VERSION="${GITHUB_REF_NAME}"
           GOOS=linux   GOARCH=amd64 go build -ldflags "-s -w -X main.version=${VERSION}" -o dist/wolftv-agent .
           GOOS=windows GOARCH=amd64 go build -ldflags "-s -w -X main.version=${VERSION}" -o dist/wolftv-agent.exe .
+          # Checksums: the agent's self-update refuses a binary that does not match.
+          (cd dist && sha256sum wolftv-agent wolftv-agent.exe > SHA256SUMS && cat SHA256SUMS)
       - name: Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
             dist/wolftv-agent
             dist/wolftv-agent.exe
+            dist/SHA256SUMS

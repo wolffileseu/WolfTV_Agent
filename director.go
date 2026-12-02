@@ -519,6 +519,7 @@ func wdRedeploy(what string) {
 	st.mu.Lock()
 	servers, password := st.servers, st.password
 	st.mu.Unlock()
+	alertEvent("et-relaunch", "watchdog: "+what)
 	if _, err := tryDeploy(servers, password, ""); err != nil {
 		log.Printf("watchdog: %s failed: %v", what, err)
 	}

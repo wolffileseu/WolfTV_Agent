@@ -38,6 +38,9 @@ const consoleHelp = `Commands (type and press Enter):
   reload                     re-read config.json
   restart                    restart the agent (ET keeps running)
   log [n]                    last n log lines (default 20)
+  update                     check GitHub for a newer release
+  update install             download, verify and install it (ET keeps running)
+  alert test                 send a test message to the alert webhook
   version                    agent version
   help                       this list`
 
@@ -137,6 +140,32 @@ func runConsoleCommand(line string, out io.Writer) {
 	case "restart":
 		say("restart: handing over to a fresh agent; ET keeps running...")
 		report(say, "restart", callLocalJSON(handleRestart, "POST", "/restart", nil))
+	case "update":
+		switch first(args) {
+		case "":
+			say("update: checking GitHub...")
+			code, m := callLocal(handleUpdate, "GET", "/update?check=1", nil)
+			if code != 200 {
+				say("update: %s", errText(m, code))
+				return
+			}
+			if boolOf(m, "available") {
+				say("update: %s is available (running %s) -- type 'update install' to install it", str(m, "latest"), str(m, "current"))
+			} else {
+				say("update: up to date (running %s, latest release %s)", str(m, "current"), orDash(str(m, "latest")))
+			}
+		case "install":
+			say("update: downloading and verifying...")
+			report(say, "update install", callLocalJSON(handleUpdateInstall, "POST", "/update/install", nil))
+		default:
+			say("usage: update | update install")
+		}
+	case "alert":
+		if first(args) != "test" {
+			say("usage: alert test")
+			return
+		}
+		report(say, "alert test", callLocalJSON(handleAlertTest, "POST", "/alerts/test", nil))
 	case "log":
 		n := 20
 		if v, err := strconv.Atoi(first(args)); err == nil && v > 0 {
@@ -178,6 +207,8 @@ func report(say func(string, ...any), what string, r localResult) {
 			extra = " -> " + s
 		} else if s, ok := r.body["scene"].(string); ok && s != "" {
 			extra = " -> " + s
+		} else if s, ok := r.body["installed"].(string); ok && s != "" {
+			extra = " -> " + s + ", restarting"
 		}
 		say("%s: ok%s", what, extra)
 		return

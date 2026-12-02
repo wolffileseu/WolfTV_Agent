@@ -123,6 +123,8 @@ func handleCrash(subsystem string, v any, stack []byte) {
 
 	log.Printf("CRASH [%s]: %v -- report %s (%d in %v)",
 		subsystem, v, reportPath, windowCount, crashLoopWindow)
+	alertNow("crash", fmt.Sprintf("crash in %s: %s (%d in %v)%s", subsystem, summary, windowCount, crashLoopWindow,
+		map[bool]string{true: " — CRASH LOOP, not restarting", false: " — restarting"}[inLoop]), 3*time.Second)
 
 	if inLoop {
 		log.Printf("CRASH LOOP tripped (>%d crashes in %v) -- NOT auto-restarting; "+
@@ -151,7 +153,13 @@ func getLastCrash() *CrashInfo {
 // reexecOnCrash is the default post-crash restart: same as POST /restart. The
 // child inherits stdout/stderr (see README on stderr redirection) and the new
 // process's adoptLiveET re-attaches to the live ET so the broadcast survives.
-func reexecOnCrash() error { return reexec() }
+func reexecOnCrash() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	return reexecAs(exe, "crash")
+}
 
 // resetCrashLoopIfStable clears the crash-loop counter once the agent has been
 // up long enough that a fresh batch of failures should start counting from zero.

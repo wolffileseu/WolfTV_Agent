@@ -53,6 +53,8 @@ func configChanges(old, next Config) (changed, needsRestart []string) {
 	rst("replay_enabled", old.ReplayEnabled != next.ReplayEnabled)
 	rst("resolution", old.Resolution != next.Resolution) // only read at ET launch
 	rst("log_file", old.LogFile != next.LogFile)         // log sink set at startup
+	rst("log_max_mb", old.LogMaxMB != next.LogMaxMB)     // rotation set up with the sink
+	rst("log_keep", old.LogKeep != next.LogKeep)
 	// HTTP routes are wrapped with their timeout once, at startup.
 	rst("http_handler_timeout_sec", old.HTTPHandlerTimeoutSec != next.HTTPHandlerTimeoutSec)
 	// Twitch client + goroutine are built at startup from these -> restart.
@@ -102,6 +104,14 @@ func configChanges(old, next Config) (changed, needsRestart []string) {
 	hot("twitch_title_template", old.TwitchTitleTemplate != next.TwitchTitleTemplate)
 	hot("twitch_markers_enabled", old.TwitchMarkersEnabled != next.TwitchMarkersEnabled)
 	hot("twitch_marker_highlights", old.TwitchMarkerHighlights != next.TwitchMarkerHighlights)
+	// alerts + updates: read at use time.
+	hot("alert_webhook_url", old.AlertWebhookURL != next.AlertWebhookURL)
+	hot("alert_name", old.AlertName != next.AlertName)
+	hot("alert_cooldown_sec", old.AlertCooldownSec != next.AlertCooldownSec)
+	hot("alert_grace_sec", old.AlertGraceSec != next.AlertGraceSec)
+	hot("alert_daily_summary", old.AlertDailySummary != next.AlertDailySummary)
+	hot("update_mode", old.UpdateMode != next.UpdateMode)
+	hot("update_check_hours", old.UpdateCheckHours != next.UpdateCheckHours)
 	// rotation-time PK3 cleanup: all live-editable (read next time deploy runs).
 	hot("rotate_pk3_clear", old.RotatePK3Clear != next.RotatePK3Clear)
 	hot("rotate_pk3_homepath", old.RotatePK3Homepath != next.RotatePK3Homepath)

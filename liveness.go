@@ -120,6 +120,9 @@ func checkLiveness(now time.Time) bool {
 		log.Printf("LIVENESS: %v stalled > %v -- goroutine dump %s -- exiting %d so the supervisor restarts the agent",
 			stalled, limit, path, livenessExitCode)
 	})
+	runWithin(4*time.Second, func() {
+		alertNow("liveness", fmt.Sprintf("agent stalled (%v) — goroutine dump written, exiting for a restart", stalled), 3*time.Second)
+	})
 	if console != nil {
 		console.flush(time.Second)
 	}

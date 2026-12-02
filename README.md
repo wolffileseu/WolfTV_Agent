@@ -38,7 +38,8 @@ One Go binary, Windows and Linux, no runtime dependencies.
 - [Console commands](#console-commands) — type into the agent window
 - [HTTP API](#http-api)
 - [Configuration](#configuration)
-- [Reliability](#reliability) — hang protection, crash restart, autostart
+- [Reliability](#reliability) — hang protection, crash restart, autostart, log rotation
+- [Alerts (Discord)](#alerts-discord) · [Self-update](#self-update)
 - [Replay cinema](#replay-cinema) — two-instance model, auto-director
 - [PK3 cleanup on rotation](#pk3-cleanup-on-rotation)
 - [Twitch integration](#twitch-integration)
@@ -68,6 +69,12 @@ One Go binary, Windows and Linux, no runtime dependencies.
 - **Console commands** — type `status`, `follow 3`, `exec snd_restart`,
   `switch <ip:port>` … straight into the agent window; the window title shows
   the live state (`LIVE | oasis @ 1.2.3.4:27960 | streaming`).
+- **Discord alerts** — crash, hung ET, stream/OBS/audio outages (after a
+  grace period, with a "recovered" message), updates; plus a daily summary.
+- **Self-update** — checks GitHub for new releases; `update install` downloads,
+  verifies the SHA-256 checksum, self-tests and swaps the binary while ET keeps
+  running. Optional fully automatic mode.
+- **Bounded log** — the log file rotates by size and never fills the disk.
 - **Extras** — Twitch title + stream markers, per-rotation pk3 cleanup,
   CPU/RAM/GPU/disk/network stats, OBS preview screenshots.
 
@@ -86,7 +93,7 @@ One Go binary, Windows and Linux, no runtime dependencies.
    ```sh
    wolftv-agent.exe            # Windows
    ./wolftv-agent              # Linux
-   wolftv-agent --version      # prints e.g. v1.1.0
+   wolftv-agent --version      # prints e.g. v1.2.0
    ```
 4. **Autostart** on Windows: see [Autostart](#autostart-windows-task-scheduler).
 5. **Point the panel** at `http://<host>:8788` with the same token.
@@ -118,10 +125,12 @@ the agent; each typed line is logged as `console: > …`.
 | `replay stop` | abort a running replay |
 | `reload` / `restart` | re-read `config.json` / re-exec the agent (ET keeps running) |
 | `log [n]` | last *n* log lines |
+| `update` / `update install` | check GitHub for a newer release / install it ([Self-update](#self-update)) |
+| `alert test` | post a test message to the alert webhook |
 | `version`, `help` | |
 
 The **window title** always shows the current state, e.g.
-`WolfTV Agent v1.1.0 | LIVE | oasis @ 1.2.3.4:27960 | streaming` — also handy
+`WolfTV Agent v1.2.0 | LIVE | oasis @ 1.2.3.4:27960 | streaming` — also handy
 in the taskbar. On Windows the `.exe` carries the WolfTV icon, and the agent
 puts it on its console window and taskbar button too (otherwise a window started through
 `cmd.exe` shows the cmd icon; Windows Terminal draws its own tab icons). Text can still be
@@ -159,6 +168,9 @@ within `http_handler_timeout_sec` (default 10 s) or return `503`; `/start`,
 | `/director/config` | GET/POST | read / live-update the auto-director |
 | `/director/status` | GET | what the auto-director is considering |
 | `/twitch/status` | GET | Twitch auth / title / marker state |
+| `/update` | GET | current / latest version (`?check=1` asks GitHub now) |
+| `/update/install` | POST | download, verify, install the latest release and restart |
+| `/alerts/test` | POST | post a test message to the alert webhook |
 
 `/start` and `/switch` take `{"servers":["ip:port", ...], "password":"", "overlay_url":""}`;
 the first reachable (and, with `skip_empty`, non-empty) server wins.
@@ -173,11 +185,13 @@ the first reachable (and, with `skip_empty`, non-empty) server wins.
 | `server`, `watchdog`, `pipeline`, `telemetry`, `following`, `client_version` | what the live instance is doing |
 | `audio` | `{monitor, level, silent_sec, ok, default_device, device_ok}` |
 | `obs_up`, `streaming`, `obs_checked_sec` | OBS state from the background poller and its age |
-| `liveness` | seconds since each core loop last ticked (`director`, `pipeline-live`, `pipeline-replay`, `watchdog`) |
+| `liveness` | seconds since each core loop last ticked (`director`, `pipeline-live`, `pipeline-replay`, `watchdog`, `alerts`) |
 | `pipe_hung_count`, `last_hung` | how often the live client was found hung, and the last reason |
 | `console_dropped_lines` | console lines dropped because the console window was blocked (the log file has them) |
 | `stale`, `stale_sec` | present only if the answer came from the cached snapshot |
 | `last_crash` | `{time, subsystem, summary, report_file, restart_count}` |
+| `update` | `{current, latest, available, mode, checked_at, url, installing, error}` |
+| `alerts` | `{enabled, counters: {sent, failed, dropped}, events_today}` |
 
 `/status` never waits on the pipeline or OBS: it answers in milliseconds even
 while ET hangs.
@@ -205,6 +219,9 @@ most important keys:
 | `pipe_keepalive_sec` | 15 | TCP keepalive on the pipe connections |
 | `http_handler_timeout_sec` | 10 | max time for a normal HTTP route (restart to change) |
 | `liveness_stall_sec` | 60 | a core loop silent this long → goroutine dump + exit 3 |
+| `log_max_mb`, `log_keep` | 20 / 5 | rotate the log at this size, keep this many old files (restart to change) |
+| `alert_webhook_url` … | off | Discord alerts, see [Alerts](#alerts-discord) |
+| `update_mode`, `update_check_hours` | `notify` / 6 | see [Self-update](#self-update) |
 | `replay_enabled` … | off | replay instance, see [Replay cinema](#replay-cinema) |
 | `twitch_enabled` … | off | see [Twitch](#twitch-integration) |
 | `rotate_pk3_clear` … | off | see [PK3 cleanup](#pk3-cleanup-on-rotation) |
@@ -241,7 +258,8 @@ still needs a restart:
   pk3 rules, disk path.
 - **Needs a restart:** `listen`, `token`, `pipe_addr`, `replay_pipe_addr`,
   `et_path`, `et_exe_name`, `et_args`, `live_homepath`, `replay_enabled`,
-  `resolution`, `log_file`, `http_handler_timeout_sec`, Twitch credentials.
+  `resolution`, `log_file`, `log_max_mb`, `log_keep`,
+  `http_handler_timeout_sec`, Twitch credentials.
 
 A file that fails to parse or validate is rejected and the running config is
 kept — the agent is never left half-configured.
@@ -280,7 +298,7 @@ console window — can take the whole agent down silently.
 
 ### Liveness watchdog
 
-The director (main loop), both pipeline loops and the watchdog tick a
+The director (main loop), both pipeline loops, the watchdog and the alert watcher tick a
 heartbeat at least every few seconds. If any of them is silent for
 `liveness_stall_sec` (default 60 s), the agent
 
@@ -340,13 +358,63 @@ All next to the binary / `config.json`, all git-ignored:
 
 | file | content |
 |---|---|
-| `wolffiles-agent.log` | the log (`log_file`) |
+| `wolffiles-agent.log` | the log (`log_file`); rotated to `.1` … `.5` at 20 MB |
 | `live-state.json` | server pool / password / overlay for re-adoption (0600) |
 | `director.json` | auto-director settings changed via the API |
 | `crash-<ts>.log` | one per panic |
 | `hang-<ts>.log` | goroutine dump of a liveness stall |
 | `crashes.log` | one line per crash or stall |
 | `crash-stderr.log` | fatal runtime errors (from the autostart redirect) |
+| `wolftv-agent.exe.old` | previous binary after a Windows self-update (removed on the next start) |
+
+## Alerts (Discord)
+
+Set `alert_webhook_url` to a Discord channel webhook (*Channel settings →
+Integrations → Webhooks → New webhook → Copy URL*) and the agent reports to
+that channel — handy on the phone. `alert test` in the console (or
+`POST /alerts/test`) checks the setup.
+
+| when | message |
+|---|---|
+| agent started | 🟢 with the reason: `restart`, `crash`, `update to vX.Y.Z` |
+| crash / liveness stall | 💥 / 🧊 before the agent restarts itself |
+| hung ET, ET relaunched by the watchdog | 🧊 / 🔄 |
+| stream not live, OBS unreachable, ET/pipeline down, no stream audio | 🔴 / 🔇 once the problem has lasted `alert_grace_sec` (60 s), ✅ / 🔊 when it recovers |
+| update available / installed / failed | 📦 / ⬆️ / ⚠️ |
+| midnight | 📊 daily summary, if `alert_daily_summary` is on |
+
+The same alert goes out at most once per `alert_cooldown_sec` (300 s); a
+deliberately stopped broadcast raises nothing. Alerts never slow the agent
+down: they are queued and posted by their own goroutine with a 10 s timeout,
+and `@everyone` in a message never pings. `alert_name` labels each message
+(default: host name), so several agents can share one channel.
+
+The **daily summary** is written to the log at local midnight whether or not
+a webhook is set: agent uptime and how many crashes, ET hangs, ET relaunches
+and stream/OBS/audio outages happened in the last 24 h.
+
+## Self-update
+
+The agent checks the [latest release](https://github.com/wolffileseu/WolfTV_Agent/releases/latest)
+2 minutes after start and then every `update_check_hours` (6 h):
+
+- `update_mode: "notify"` (default) — reports a newer version in the log,
+  `/status` → `update`, the window and an alert; installing is up to you.
+- `update_mode: "auto"` — installs it straight away.
+- `update_mode: "off"` — no checks on its own; `update` still works.
+
+`update install` (console) or `POST /update/install` (panel):
+
+1. downloads the binary for this OS and the release's `SHA256SUMS`;
+2. refuses unless the SHA-256 matches — **no checksum, no install**;
+3. runs the new binary once and requires it to report exactly the release tag;
+4. swaps it in (Linux: atomic rename; Windows: the running exe becomes
+   `wolftv-agent.exe.old`, rolled back if anything fails);
+5. restarts like `/restart` — **the live ET keeps running** and is adopted.
+
+Refused while a replay is on air. Builds without a release tag (`dev`) are
+never updated automatically. Releases from v1.2.0 on carry `SHA256SUMS`;
+updating *to* an older release without one is refused.
 
 ## Replay cinema
 
@@ -605,7 +673,8 @@ git push origin vX.Y.Z
 ```
 
 The [release workflow](.github/workflows/release.yml) builds Linux and
-Windows binaries for every `v*` tag and attaches them to a GitHub release.
+Windows binaries for every `v*` tag and attaches them, with a `SHA256SUMS`
+file, to a GitHub release. The self-update refuses a release without it.
 
 ## Platform notes
 
