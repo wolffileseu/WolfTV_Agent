@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"syscall"
 	"time"
+	"unicode/utf16"
 	"unsafe"
 )
 
@@ -89,3 +90,62 @@ func consoleInteractive() bool {
 	var mode uint32
 	return syscall.GetConsoleMode(h, &mode) == nil
 }
+
+const (
+	enableLineInput            = 0x0002
+	enableEchoInput            = 0x0004
+	enableVirtualTerminalInput = 0x0200
+)
+
+// winRawConsole is the console input buffer with line input and echo off,
+// read one UTF-16 chunk at a time with ReadConsoleW.
+type winRawConsole struct {
+	h         syscall.Handle
+	orig, raw uint32
+	pend      []rune
+	buf       [256]uint16
+}
+
+func setConsoleMode(h syscall.Handle, m uint32) error {
+	if r, _, e := procSetConsoleMode.Call(uintptr(h), uintptr(m)); r == 0 {
+		return e
+	}
+	return nil
+}
+
+// openRawConsole switches the console input to raw mode (Ctrl+C keeps
+// working: processed input stays on). VT input -- for the arrow keys -- is
+// used when the console supports it.
+func openRawConsole() (rawConsole, error) {
+	h, err := syscall.GetStdHandle(syscall.STD_INPUT_HANDLE)
+	if err != nil {
+		return nil, err
+	}
+	var mode uint32
+	if err := syscall.GetConsoleMode(h, &mode); err != nil {
+		return nil, err
+	}
+	raw := mode &^ (enableLineInput | enableEchoInput)
+	if setConsoleMode(h, raw|enableVirtualTerminalInput) == nil {
+		raw |= enableVirtualTerminalInput
+	} else if err := setConsoleMode(h, raw); err != nil {
+		return nil, err
+	}
+	return &winRawConsole{h: h, orig: mode, raw: raw}, nil
+}
+
+func (c *winRawConsole) NextRune() (rune, error) {
+	for len(c.pend) == 0 {
+		var n uint32
+		if err := syscall.ReadConsole(c.h, &c.buf[0], uint32(len(c.buf)), &n, nil); err != nil {
+			return 0, err
+		}
+		c.pend = utf16.Decode(c.buf[:n])
+	}
+	r := c.pend[0]
+	c.pend = c.pend[1:]
+	return r, nil
+}
+
+func (c *winRawConsole) Restore() { _ = setConsoleMode(c.h, c.orig) }
+func (c *winRawConsole) Reapply() { _ = setConsoleMode(c.h, c.raw) }

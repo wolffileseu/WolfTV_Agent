@@ -97,7 +97,11 @@ ET:Legacy client that speaks the WTV pipeline protocol, and an audio loopback
 
 ## Console commands
 
-The agent window is a small command line: type a command and press Enter.
+The agent window is a small command line: type a command after the `> `
+prompt and press Enter. The prompt always stays at the bottom — log lines that
+arrive while you type are printed *above* it and your half-typed command is
+redrawn below, never torn apart. **Up/Down** recall earlier commands,
+**Backspace** deletes, **Ctrl+U** clears the line.
 Every command runs through the same handler as the matching HTTP call (same
 checks, same log lines) on its own goroutine, so a slow `switch` never blocks
 the agent; each typed line is logged as `console: > …`.
@@ -121,7 +125,8 @@ The **window title** always shows the current state, e.g.
 in the taskbar. On Windows the `.exe` carries the WolfTV icon. Text can still be
 copied via *Alt+Space → Edit → Mark* (QuickEdit is off, see
 [Hang protection](#hang-protection)). On Linux the commands work when the agent
-runs in a terminal; as a service without a terminal they are simply off.
+runs in a terminal; as a service without a terminal they are simply off. If
+the console refuses raw input mode, the agent falls back to plain line input.
 
 ## HTTP API
 

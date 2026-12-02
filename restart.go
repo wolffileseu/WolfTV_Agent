@@ -40,7 +40,14 @@ func reexec() error {
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	return cmd.Start()
+	// The replacement inherits this console: hand it over in normal mode (it
+	// switches to raw mode itself); take it back if the spawn fails.
+	restoreConsoleBounded()
+	if err := cmd.Start(); err != nil {
+		go reapplyConsole() // plain go: goGuarded here would form an init cycle via the crash restart
+		return err
+	}
+	return nil
 }
 
 // POST /restart -> re-exec the agent process. Refuses while a replay is in

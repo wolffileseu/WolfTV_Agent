@@ -73,7 +73,7 @@ func stalledLoops(ages map[string]time.Duration, limit time.Duration) []string {
 }
 
 // livenessExitFn ends the process after a stall. Overridable in tests.
-var livenessExitFn = func(code int) { os.Exit(code) }
+var livenessExitFn = func(code int) { restoreConsoleBounded(); os.Exit(code) }
 
 // livenessExitCode is distinct from a panic restart (2) so the supervisor log
 // tells a hang from a crash.

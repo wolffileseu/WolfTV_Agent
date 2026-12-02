@@ -40,6 +40,12 @@ func (s *syncBuf) Write(p []byte) (int, error) {
 	return s.buf.Write(p)
 }
 
+func (s *syncBuf) Reset() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.buf.Reset()
+}
+
 func (s *syncBuf) String() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()

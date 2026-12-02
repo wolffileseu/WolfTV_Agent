@@ -578,7 +578,8 @@ func main() {
 	loadDirectorConfig()
 	// Log file first and synchronously (always complete); console through a
 	// non-blocking queue (a stuck console only drops console lines).
-	console = newAsyncConsole(os.Stdout)
+	editor = newLineEditor(os.Stdout)
+	console = newAsyncConsole(editor)
 	sink := logSink{console: console}
 	var logOpenErr error
 	if cfg.LogFile != "" {
@@ -645,13 +646,14 @@ func main() {
 	log.Println(startupBanner(cfg.Listen))
 	goGuarded("console-title", titleLoop) // live status in the window title
 	if consoleInteractive() {
-		goGuarded("console-input", func() { consoleInputLoop(os.Stdin) })
-		log.Println("console: type 'help' and press Enter for commands")
+		log.Println("console: type 'help' and press Enter for commands (Up/Down = history)")
+		startConsoleInput()
 	}
 	// serveWithRetry (not ListenAndServe) so a /restart handoff can rebind the
 	// port once the previous process releases it.
 	err := serveWithRetry(cfg.Listen, nil)
 	log.Println("http: server stopped:", err)
 	console.flush(2 * time.Second)
+	restoreConsoleBounded()
 	os.Exit(1)
 }

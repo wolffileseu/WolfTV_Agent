@@ -6,11 +6,14 @@ package main
 // Selected automatically by the Go build tag on `go build` for Linux.
 
 import (
+	"bufio"
 	"fmt"
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
+	"unsafe"
 )
 
 // killProcessByName terminates all processes with the given name.
@@ -78,3 +81,44 @@ func setConsoleTitle(s string) {
 
 // consoleInteractive reports whether stdin is a terminal.
 func consoleInteractive() bool { return isTerminal(os.Stdin) }
+
+// linuxRawConsole is the terminal with canonical mode and echo off (signals
+// such as Ctrl+C keep working).
+type linuxRawConsole struct {
+	fd        uintptr
+	orig, raw syscall.Termios
+	r         *bufio.Reader
+}
+
+func termios(fd uintptr, req uintptr, t *syscall.Termios) error {
+	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, fd, req, uintptr(unsafe.Pointer(t))); e != 0 {
+		return e
+	}
+	return nil
+}
+
+func openRawConsole() (rawConsole, error) {
+	if !isTerminal(os.Stdin) || !isTerminal(os.Stdout) {
+		return nil, nil // not interactive: line mode
+	}
+	c := &linuxRawConsole{fd: os.Stdin.Fd(), r: bufio.NewReader(os.Stdin)}
+	if err := termios(c.fd, syscall.TCGETS, &c.orig); err != nil {
+		return nil, err
+	}
+	c.raw = c.orig
+	c.raw.Lflag &^= syscall.ICANON | syscall.ECHO
+	c.raw.Cc[syscall.VMIN] = 1
+	c.raw.Cc[syscall.VTIME] = 0
+	if err := termios(c.fd, syscall.TCSETS, &c.raw); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func (c *linuxRawConsole) NextRune() (rune, error) {
+	r, _, err := c.r.ReadRune()
+	return r, err
+}
+
+func (c *linuxRawConsole) Restore() { _ = termios(c.fd, syscall.TCSETS, &c.orig) }
+func (c *linuxRawConsole) Reapply() { _ = termios(c.fd, syscall.TCSETS, &c.raw) }
