@@ -124,4 +124,4 @@ func (c *linuxRawConsole) Restore() { _ = termios(c.fd, syscall.TCSETS, &c.orig)
 func (c *linuxRawConsole) Reapply() { _ = termios(c.fd, syscall.TCSETS, &c.raw) }
 
 // setConsoleIcon is Windows-only (terminal icons are not settable on Linux).
-func setConsoleIcon() {}
+func setConsoleIcon() string { return "" }
