@@ -64,6 +64,9 @@ type instance struct {
 	// profile config contains. Reset on every (re)spawn.
 	vidRestarted bool
 
+	// stopPipe, when closed, makes pipeLoop return (tests only; nil = forever)
+	stopPipe chan struct{}
+
 	// hang detection (see pipeConn): how often this client was found hung
 	hungCount      int
 	lastHungAt     time.Time

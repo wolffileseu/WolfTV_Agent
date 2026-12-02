@@ -39,21 +39,11 @@ func TestGuardWritesReportAndTriggersRestart(t *testing.T) {
 		crashDir = ""
 	})
 
-	done := make(chan struct{})
-	goGuarded("test-subsystem", func() {
-		defer close(done)
+	// Returns only after handleCrash (report, restart callback, exit hook) has
+	// completely finished, so the Cleanup that restores the hooks cannot race it.
+	guardAndWait("test-subsystem", func() {
 		panic("boom in test-subsystem: replay path exited on live scene")
 	})
-	<-done
-	// handleCrash is called synchronously in the panicking goroutine, but the
-	// restart callback runs after; wait briefly for the writes.
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if atomic.LoadInt32(&restarted) > 0 && getLastCrash() != nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
 
 	lc := getLastCrash()
 	if lc == nil {
@@ -129,15 +119,7 @@ func TestCrashLoopBreakerStops(t *testing.T) {
 	// and every subsequent one is muzzled.
 	total := crashLoopLimit + 3
 	for i := 0; i < total; i++ {
-		done := make(chan struct{})
-		goGuarded("loop-test", func() {
-			defer close(done)
-			panic("repeat")
-		})
-		<-done
-		// small yield so handleCrash finishes the counter update before the
-		// next panic reads it (deterministic count under -race).
-		time.Sleep(10 * time.Millisecond)
+		guardAndWait("loop-test", func() { panic("repeat") })
 	}
 
 	got := atomic.LoadInt32(&restarts)
@@ -233,4 +215,18 @@ func TestGuardRunsFnAndReturns(t *testing.T) {
 	if getLastCrash() != nil {
 		t.Fatal("no crash occurred, lastCrash should be nil")
 	}
+}
+
+// guardAndWait runs fn under guard on a new goroutine and returns once guard
+// itself has returned -- i.e. after handleCrash has finished. Closing a channel
+// from a defer INSIDE fn is not enough: that defer runs while the panic
+// unwinds, before guard's recover calls handleCrash, so the test could restore
+// crashRestartFn/crashExitFn while handleCrash was still reading them.
+func guardAndWait(subsystem string, fn func()) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		guard(subsystem, fn)
+	}()
+	<-done
 }

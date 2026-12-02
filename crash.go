@@ -79,6 +79,20 @@ func goGuarded(subsystem string, fn func()) {
 	go guard(subsystem, fn)
 }
 
+// bgWG tracks short-lived fire-and-forget goroutines (overlay update,
+// live-state save, hung-client handling). Production never waits on it; tests
+// do, so they can restore globals only after these have finished.
+var bgWG sync.WaitGroup
+
+// goBackground is goGuarded for short-lived background work, tracked in bgWG.
+func goBackground(subsystem string, fn func()) {
+	bgWG.Add(1)
+	goGuarded(subsystem, func() {
+		defer bgWG.Done()
+		fn()
+	})
+}
+
 // handleCrash writes the report, appends the rolling log, updates lastCrash and
 // -- unless the crash-loop breaker has tripped -- re-execs the agent and exits.
 // Safe to call concurrently from multiple crashed goroutines.

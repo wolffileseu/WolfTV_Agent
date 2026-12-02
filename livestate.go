@@ -62,7 +62,7 @@ func persistLiveStateLocked() {
 		CurrentServer: st.currentServer,
 		OverlayURL:    st.overlayURL,
 	}
-	goGuarded("livestate-save", func() {
+	goBackground("livestate-save", func() {
 		if err := saveLiveState(ls); err != nil {
 			log.Println("livestate: save failed:", err)
 		}

@@ -245,7 +245,7 @@ func deployHeld(servers []string, password, overlayURL string) (string, error) {
 			persistLiveStateLocked() // an adopting agent must be able to relaunch this
 			overlay := st.overlayURL // capture under lock, then hand to goroutine
 			st.mu.Unlock()
-			goGuarded("overlay-set", func() { setOverlayURL(overlay) })
+			goBackground("overlay-set", func() { setOverlayURL(overlay) })
 			return target, nil
 		}
 	}
@@ -279,7 +279,7 @@ func deployHeld(servers []string, password, overlayURL string) (string, error) {
 	}
 	persistLiveStateLocked()
 	overlay := st.overlayURL
-	goGuarded("overlay-set", func() { setOverlayURL(overlay) })
+	goBackground("overlay-set", func() { setOverlayURL(overlay) })
 	return target, nil
 }
 

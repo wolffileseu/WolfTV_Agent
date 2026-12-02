@@ -178,7 +178,7 @@ func (p *pipeConn) fail(hung bool, reason string) {
 		close(p.done)
 		_ = p.conn.Close()
 		if hung && p.onHung != nil {
-			goGuarded("pipe-hung", func() { p.onHung(reason) })
+			goBackground("pipe-hung", func() { p.onHung(reason) })
 		}
 	})
 }
@@ -206,6 +206,12 @@ func (in *instance) pipeLoop() {
 	}
 	hbName := "pipeline-" + in.name
 	for {
+		select {
+		case <-in.stopPipe: // nil channel in production: never ready
+			hb.forget(hbName)
+			return
+		default:
+		}
 		hb.beat(hbName)
 		in.mu.Lock()
 		// dial when we launched ET (etCmd) OR when we adopted an already-running

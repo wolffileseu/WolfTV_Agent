@@ -27,7 +27,7 @@ func TestMain(m *testing.M) {
 
 // hungClient is a fake ET client that accepts TCP connections and then never
 // sends or reads a single byte -- exactly a hung ET whose port is still open.
-func hungClient(t *testing.T) (addr string, conns func() int) {
+func hungClient(t *testing.T) (addr string, conns func() int, closeAll func()) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -46,15 +46,16 @@ func hungClient(t *testing.T) (addr string, conns func() int) {
 			mu.Unlock()
 		}
 	}()
-	t.Cleanup(func() {
+	closeAll = func() {
 		ln.Close()
 		mu.Lock()
 		for _, c := range held {
 			c.Close()
 		}
 		mu.Unlock()
-	})
-	return ln.Addr().String(), func() int { mu.Lock(); defer mu.Unlock(); return len(held) }
+	}
+	t.Cleanup(closeAll)
+	return ln.Addr().String(), func() int { mu.Lock(); defer mu.Unlock(); return len(held) }, closeAll
 }
 
 // fakeQ3Server answers every getstatus with one map and one player, so
@@ -181,23 +182,13 @@ func TestQueryPlayersBoundedAndLockFree(t *testing.T) {
 // relaunch it, and /status must keep answering fast the whole time -- even
 // while st.mu is held by someone else.
 func TestHungClientDetectedKilledRelaunchedStatusAlive(t *testing.T) {
-	pipeAddr, conns := hungClient(t)
+	pipeAddr, conns, closeClient := hungClient(t)
 	q3 := fakeQ3Server(t)
 
-	// Only the fields this test needs are swapped (and restored field by field):
-	// fire-and-forget goroutines (overlay-set, livestate-save) still read cfg /
-	// configPath after the test, so the struct is never replaced wholesale.
-	saved := cfg
-	oldSt, oldPath, oldWait := st, configPath, hungPortWait
-	t.Cleanup(func() {
-		st, hungPortWait = oldSt, oldWait
-		cfg.Token, cfg.EtPath, cfg.EtExeName = saved.Token, saved.EtPath, saved.EtExeName
-		cfg.ReplayEnabled, cfg.PipeAddr = saved.ReplayEnabled, saved.PipeAddr
-		cfg.TeleTimeoutSec, cfg.PipeTimeoutSec, cfg.PipeKeepAliveSec = saved.TeleTimeoutSec, saved.PipeTimeoutSec, saved.PipeKeepAliveSec
-		cfg.WatchIntervalSec, cfg.WatchFailLimit = saved.WatchIntervalSec, saved.WatchFailLimit
-		cfg.DirMinSec, cfg.DirMaxSec = saved.DirMinSec, saved.DirMaxSec
-		_ = oldPath // configPath stays in the temp dir: livestate-save may still be writing
-	})
+	// Teardown (below) stops every goroutine this test starts before these
+	// globals are restored, so nothing reads them concurrently.
+	oldCfg, oldSt, oldPath, oldWait := cfg, st, configPath, hungPortWait
+	t.Cleanup(func() { cfg, st, configPath, hungPortWait = oldCfg, oldSt, oldPath, oldWait })
 	hungPortWait = 300 * time.Millisecond                  // the fake listener outlives the "process"
 	configPath = filepath.Join(t.TempDir(), "config.json") // live-state.json goes there
 	t.Setenv("WTV_FAKE_ET", "1")
@@ -209,7 +200,8 @@ func TestHungClientDetectedKilledRelaunchedStatusAlive(t *testing.T) {
 	cfg.TeleTimeoutSec, cfg.PipeTimeoutSec, cfg.PipeKeepAliveSec = 1, 1, 15
 	cfg.WatchIntervalSec, cfg.WatchFailLimit = 60, 3
 	cfg.DirMinSec, cfg.DirMaxSec = 120, 300
-	in := &instance{name: "live", directs: true, feedEvents: false, pipeAddr: pipeAddr}
+	in := &instance{name: "live", directs: true, feedEvents: false, pipeAddr: pipeAddr,
+		stopPipe: make(chan struct{})}
 	st = in
 
 	// 1) a running (fake) ET with a desired broadcast on a known server
@@ -224,7 +216,11 @@ func TestHungClientDetectedKilledRelaunchedStatusAlive(t *testing.T) {
 	st.servers = []string{q3}
 	st.currentServer = q3
 	st.mu.Unlock()
+	loopDone := make(chan struct{})
 	t.Cleanup(func() {
+		// stop the pipeline loop, the fake ET and the fake client, then wait
+		// for every background goroutine before the globals are restored.
+		close(in.stopPipe)
 		st.mu.Lock()
 		if st.etCmd != nil && st.etCmd.Process != nil {
 			_ = st.etCmd.Process.Kill()
@@ -232,9 +228,20 @@ func TestHungClientDetectedKilledRelaunchedStatusAlive(t *testing.T) {
 		st.etCmd = nil
 		st.desired = false
 		st.mu.Unlock()
+		closeClient()
+		select {
+		case <-loopDone:
+		case <-time.After(15 * time.Second):
+			t.Error("pipeLoop did not stop")
+		}
+		bgWG.Wait()
+		select { // drop a pending kick from a second hang
+		case <-wdKick:
+		default:
+		}
 	})
 
-	go in.pipeLoop()
+	go func() { in.pipeLoop(); close(loopDone) }()
 
 	// /status through the real server stack (timeouts + TimeoutHandler)
 	mux := http.NewServeMux()
