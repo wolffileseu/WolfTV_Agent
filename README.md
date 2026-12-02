@@ -1,147 +1,359 @@
 # WolfTV Agent
 
-The control agent for **WolfTV** — an automated 24/7 spectator broadcast for
-*Wolfenstein: Enemy Territory*. The agent runs on the streaming machine and
-is the bridge between the [WolfTV panel](https://github.com/wolffileseu/wolftv-panel),
-a patched ET client, and OBS.
+[![Release](https://img.shields.io/github/v/release/wolffileseu/WolfTV_Agent?sort=semver)](https://github.com/wolffileseu/WolfTV_Agent/releases/latest)
+[![Build](https://github.com/wolffileseu/WolfTV_Agent/actions/workflows/release.yml/badge.svg)](https://github.com/wolffileseu/WolfTV_Agent/actions/workflows/release.yml)
+![Go](https://img.shields.io/badge/go-1.23-00ADD8?logo=go&logoColor=white)
+![Platforms](https://img.shields.io/badge/platform-windows%20%7C%20linux-lightgrey)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
+**The control agent for WolfTV** — an automated, unattended 24/7 spectator
+broadcast for *Wolfenstein: Enemy Territory*. It runs on the streaming machine,
+supervises a patched ET client and OBS, directs the camera, airs slow-motion
+replays, and exposes a small HTTP API for the
+[WolfTV panel](https://github.com/wolffileseu/wolftv-panel).
+
+```mermaid
+flowchart LR
+    Panel["Panel / overlay"] -- "HTTP + token" --> Agent
+    Agent -- "TCP pipeline" --> Live["ET client<br/>(live)"]
+    Agent -- "TCP pipeline" --> Replay["ET client<br/>(replay)"]
+    Agent -- "obs-websocket" --> OBS
+    Agent -. "Helix API" .-> Twitch
+    Live --> Server["game server"]
+    OBS --> Stream(("stream"))
 ```
-Panel ──HTTP──► Agent ──TCP pipeline──► ET client ──► game server
-                  │
-                  └──WebSocket──► OBS
-```
 
-It's a single Go binary, cross-platform (Windows + Linux).
+One Go binary, Windows and Linux, no runtime dependencies.
 
-## What it does
+## Contents
 
-- Launches and supervises the ET client, joins/switches servers seamlessly.
-- Talks to the client over a line-based TCP pipeline: exec console commands,
-  query the player list, follow a player, receive the live kill/objective
-  feed and demo-segment markers.
-- Drives OBS over obs-websocket: start/stop streaming, switch scenes.
-- Monitors stream audio (via OBS levels) and auto-recovers on silence.
-- Auto-director: rotates the spectator camera between active players.
-- Exposes a small HTTP API the panel consumes, including a **/system**
-  endpoint with live CPU / memory / disk / network stats.
+- [Features](#features)
+- [Quick start](#quick-start)
+- [HTTP API](#http-api)
+- [Configuration](#configuration)
+- [Reliability](#reliability) — hang protection, crash restart, autostart
+- [Replay cinema](#replay-cinema) — two-instance model, auto-director
+- [PK3 cleanup on rotation](#pk3-cleanup-on-rotation)
+- [Twitch integration](#twitch-integration)
+- [Building & releasing](#building--releasing)
+- [Platform notes](#platform-notes) · [Security](#security) · [License](#license)
+
+## Features
+
+- **Broadcast control** — launches and supervises ET, joins and switches
+  servers seamlessly over the pipeline (`connect`, no restart), starts/stops the
+  OBS stream and cuts scenes.
+- **Auto-director** — follows the player with the most recent-kill *heat*, so
+  the camera is already on whoever makes the next multikill; humans win ties.
+- **Replay cinema** — a second, non-streaming ET instance plays the recorded
+  demo around a highlight in slow motion while the live instance keeps
+  streaming; optionally fully automatic, cut on a lull like a sports broadcast.
+- **Never hangs** — every pipe, OBS and HTTP operation has a deadline; a hung
+  ET is detected, killed and relaunched; an internal liveness watchdog dumps
+  all goroutines and exits for the supervisor if a core loop ever stalls.
+- **Self-healing** — watchdog relaunches a dead/frozen/disconnected client,
+  switches away from unreachable servers, re-adopts a running ET across agent
+  restarts, recovers from panics with a detailed crash report.
+- **Audio guard** — watches the stream's audio level in OBS and sends
+  `snd_restart` on silence; checks the Windows default playback device.
+- **Live config** — `/reload` applies most settings without a restart;
+  `/restart` re-execs the agent while the broadcast keeps running.
+- **Extras** — Twitch title + stream markers, per-rotation pk3 cleanup,
+  CPU/RAM/GPU/disk/network stats, OBS preview screenshots.
+
+## Quick start
+
+1. **Download** `wolftv-agent.exe` (Windows) or `wolftv-agent` (Linux) from the
+   [latest release](https://github.com/wolffileseu/WolfTV_Agent/releases/latest)
+   into the install directory, e.g. `C:\wolffiles_agent`.
+2. **Configure:** copy [`config.example.json`](config.example.json) to
+   `config.json` and set at least `token` (long random string, shared with the
+   panel), `et_path`, `obs_password` and the scene names. Keys starting with
+   `_comment` are documentation and ignored.
+3. **Run** it next to `config.json`:
+   ```sh
+   wolftv-agent.exe            # Windows
+   ./wolftv-agent              # Linux
+   wolftv-agent --version      # prints e.g. v1.0.4
+   ```
+4. **Autostart** on Windows: see [Autostart](#autostart-windows-task-scheduler).
+5. **Point the panel** at `http://<host>:8788` with the same token.
+
+**Requirements:** OBS 28+ (obs-websocket built in), the patched WolfTV /
+ET:Legacy client that speaks the WTV pipeline protocol, and an audio loopback
+(e.g. VB-CABLE) if you use the silence monitor.
 
 ## HTTP API
 
-All endpoints require `Authorization: Bearer <token>`.
+Every endpoint requires `Authorization: Bearer <token>`. Normal routes answer
+within `http_handler_timeout_sec` (default 10 s) or return `503`; `/start`,
+`/switch` and `/stop` may take up to 3 minutes.
 
-| Endpoint    | Method | Purpose                                      |
-|-------------|--------|----------------------------------------------|
-| `/start`    | POST   | launch ET + join a server, start streaming   |
-| `/switch`   | POST   | seamless switch to another server            |
-| `/stop`     | POST   | stop streaming (and optionally kill OBS)     |
-| `/status`   | GET    | ET/OBS/pipeline/audio status + telemetry     |
-| `/system`   | GET    | CPU / RAM / GPU / disk / network throughput  |
-| `/preview`  | GET    | JPEG screenshot of the current OBS scene     |
-| `/reload`   | POST   | re-read config.json live (see below)         |
-| `/restart`  | POST   | re-exec the agent process (see below)        |
-| `/events`   | GET    | live feed (kills, highlights, demo segments) |
-| `/players`  | GET    | live roster                                  |
-| `/follow`   | POST   | point the camera at a player slot            |
-| `/exec`     | POST   | send a console command to the client         |
-| `/log`      | GET    | tail the agent log                           |
-| `/scene`    | GET/POST | read / switch the OBS program scene        |
-| `/replay/segments` | GET | recorded demo segments + their highlights (with `replayable`) |
-| `/replay`   | POST   | play back a demo segment around a highlight   |
-| `/replay/stop`   | POST | abort a running replay, cut back to live  |
-| `/replay/status` | GET | current replay phase/state                  |
-| `/director/config` | GET/POST | read / live-update the auto-director settings |
-| `/director/status` | GET | what the auto-director is currently thinking |
+| Endpoint | Method | Purpose |
+|---|---|---|
+| `/start` | POST | launch ET, join the best server, start streaming |
+| `/switch` | POST | switch to another server (seamless via pipeline) |
+| `/stop` | POST | stop ET and the stream (optionally kill OBS) |
+| `/status` | GET | ET / OBS / pipeline / audio / liveness status + telemetry |
+| `/system` | GET | CPU / RAM / GPU / disk / network throughput |
+| `/players` | GET | live roster (slot, team, ping, bot, current) |
+| `/follow` | POST | point the camera at a player slot |
+| `/exec` | POST | send a console command to the live client |
+| `/events` | GET | live feed: kills, highlights, demo segments |
+| `/scene` | GET/POST | read / switch the OBS program scene |
+| `/preview` | GET | JPEG screenshot of the current OBS scene |
+| `/log` | GET | tail the agent log (`?lines=N`, max 2000) |
+| `/reload` | POST | re-read `config.json` live |
+| `/restart` | POST | re-exec the agent; the live ET keeps running |
+| `/replay/segments` | GET | recorded demo segments + their highlights |
+| `/replay` | POST | air a demo segment around a highlight |
+| `/replay/stop` | POST | abort a replay, cut back to live |
+| `/replay/status` | GET | current replay phase |
+| `/director/config` | GET/POST | read / live-update the auto-director |
+| `/director/status` | GET | what the auto-director is considering |
 | `/twitch/status` | GET | Twitch auth / title / marker state |
 
-## Two-instance model & replay cinema
+`/start` and `/switch` take `{"servers":["ip:port", ...], "password":"", "overlay_url":""}`;
+the first reachable (and, with `skip_empty`, non-empty) server wins.
 
-The agent manages **N ET instances**, each with its own process handle, args,
-`fs_homepath`, pipeline port and telemetry. In practice there are two:
+<details>
+<summary><b><code>/status</code> fields</b></summary>
+
+| field | meaning |
+|---|---|
+| `agent_version` | version of the running binary |
+| `et_running`, `adopted`, `uptime_sec` | live ET process state (`adopted` = inherited across an agent restart) |
+| `server`, `watchdog`, `pipeline`, `telemetry`, `following`, `client_version` | what the live instance is doing |
+| `audio` | `{monitor, level, silent_sec, ok, default_device, device_ok}` |
+| `obs_up`, `streaming`, `obs_checked_sec` | OBS state from the background poller and its age |
+| `liveness` | seconds since each core loop last ticked (`director`, `pipeline-live`, `pipeline-replay`, `watchdog`) |
+| `pipe_hung_count`, `last_hung` | how often the live client was found hung, and the last reason |
+| `console_dropped_lines` | console lines dropped because the console window was blocked (the log file has them) |
+| `stale`, `stale_sec` | present only if the answer came from the cached snapshot |
+| `last_crash` | `{time, subsystem, summary, report_file, restart_count}` |
+
+`/status` never waits on the pipeline or OBS: it answers in milliseconds even
+while ET hangs.
+</details>
+
+## Configuration
+
+Everything lives in `config.json` next to the binary;
+[`config.example.json`](config.example.json) is the documented template. The
+most important keys:
+
+| key | default | |
+|---|---|---|
+| `listen` | `0.0.0.0:8788` | HTTP address |
+| `token` | — | bearer token, ≥ 16 chars (use 32+) |
+| `et_path`, `et_exe_name`, `et_args` | — / `wolftv.exe` | ET binary and launch args; pin every cvar the live instance depends on in `et_args` |
+| `resolution` | — | `720p` / `1080p` / `1440p` / `2160p`, see below |
+| `obs_addr`, `obs_password`, `obs_path` | `localhost:4455` | obs-websocket; `obs_path` lets the agent launch OBS |
+| `scene_live`, `scene_replay`, `scene_standby` | `Live` | OBS scene names |
+| `pipe_addr` | — | live client control pipe (`cl_wtvPort`), e.g. `127.0.0.1:8790` |
+| `dir_min_sec`, `dir_max_sec` | 120 / 300 | camera switch interval |
+| `watch_interval_sec`, `tele_timeout_sec` | 60 / 30 | watchdog cadence; pipe silence that counts as a frozen client |
+| `audio_input`, `audio_silence_sec`, `audio_autofix` | — / 30 / — | OBS input to watch for silence; auto `snd_restart` |
+| `pipe_timeout_sec` | 5 | deadline per pipe write / query round-trip |
+| `pipe_keepalive_sec` | 15 | TCP keepalive on the pipe connections |
+| `http_handler_timeout_sec` | 10 | max time for a normal HTTP route (restart to change) |
+| `liveness_stall_sec` | 60 | a core loop silent this long → goroutine dump + exit 3 |
+| `replay_enabled` … | off | replay instance, see [Replay cinema](#replay-cinema) |
+| `twitch_enabled` … | off | see [Twitch](#twitch-integration) |
+| `rotate_pk3_clear` … | off | see [PK3 cleanup](#pk3-cleanup-on-rotation) |
+
+### Resolution
+
+Set `"resolution"` to a preset instead of hand-editing `r_mode` /
+`r_customwidth` / `r_customheight`:
+
+| preset | pixels |
+|---|---|
+| `720p` | 1280×720 |
+| `1080p` | 1920×1080 |
+| `1440p` | 2560×1440 |
+| `2160p` | 3840×2160 |
+
+Applied to **both** the live and the replay instance. Explicit `r_custom*` in
+`et_args` wins (logged once); an unknown value warns and falls back to `1080p`;
+empty leaves resolution to `et_args`.
+
+### Live reconfiguration — `/reload`
+
+`POST /reload` re-reads `config.json` and reports what took effect and what
+still needs a restart:
+
+```json
+{ "ok": true,
+  "changed": ["dir_min_sec", "scene_replay", "obs_password"],
+  "needs_restart": ["listen", "et_args"] }
+```
+
+- **Applied live:** director timings, audio thresholds, scene names, OBS
+  settings, watchdog and pipe timeouts, replay window defaults, Twitch title,
+  pk3 rules, disk path.
+- **Needs a restart:** `listen`, `token`, `pipe_addr`, `replay_pipe_addr`,
+  `et_path`, `et_exe_name`, `et_args`, `live_homepath`, `replay_enabled`,
+  `resolution`, `log_file`, `http_handler_timeout_sec`, Twitch credentials.
+
+A file that fails to parse or validate is rejected and the running config is
+kept — the agent is never left half-configured.
+
+### Agent restart — `/restart`
+
+`POST /restart` spawns a fresh copy of the agent (same directory and
+arguments) and exits. **The live ET keeps running**: the new process adopts it
+through the control pipe and recovers the server pool, password and overlay
+from `live-state.json` (written next to `config.json` on every deploy), so it
+can keep — and if needed relaunch — the broadcast. It refuses with `409`
+while a replay is in flight.
+
+An adopted ET is watched exactly like a spawned one (by its pipe instead of a
+process handle), after a ~15 s grace for the pipe to reattach. If it dies and
+nothing was recoverable, the watchdog logs a loud error every cycle until a
+panel `/start`. On startup, an ET that accepts connections but does not answer
+is killed instead of adopted.
+
+## Reliability
+
+The box runs unattended for weeks. The agent is built so that no single
+wedged component — the game client, OBS, a slow HTTP client, a disk, even the
+console window — can take the whole agent down silently.
+
+### Hang protection
+
+| layer | protection |
+|---|---|
+| **ET pipe** | every write goes through a queue drained by one writer with a `pipe_timeout_sec` deadline — no caller, and no lock holder, ever touches the socket. Reads run on deadlines; the client sends status every 5 s, so `tele_timeout_sec` of silence means its frame loop is dead. A write timeout, a full queue or silence marks the client **hung** → ET is killed (by PID; an adopted ET by name, sparing the replay instance) → the watchdog relaunches it immediately. TCP keepalive `pipe_keepalive_sec`. |
+| **Locks** | no mutex is held across network I/O. Server probes run before the state lock is taken, deploys are serialised separately, the Twitch hook runs outside the pipeline lock. |
+| **HTTP** | `ReadHeaderTimeout` 5 s, `ReadTimeout` 30 s, `WriteTimeout`, `IdleTimeout`, and a per-route handler timeout. `/status` serves a lock-bounded snapshot (or the cached one, flagged `stale`) and OBS state from a background poller; `/players` comes from a background-refreshed cache. |
+| **OBS** | 3 s dial, 5 s handshake, 5 s per request; the audio monitor drops a half-open websocket after 30 s without events. |
+| **External commands** | `taskkill`, `pkill`, `powershell`, `nvidia-smi` all run with timeouts. |
+| **Console window** | Windows *QuickEdit* is switched off at startup — a click into the window used to freeze every console write, and with it the log. Console output is additionally decoupled: the log file is written first, the console through a non-blocking queue that drops (and counts) lines rather than wait. |
+
+### Liveness watchdog
+
+The director (main loop), both pipeline loops and the watchdog tick a
+heartbeat at least every few seconds. If any of them is silent for
+`liveness_stall_sec` (default 60 s), the agent
+
+1. writes **`hang-<timestamp>.log`** with every goroutine's stack, including
+   what it is blocked on and for how long (`[IO wait, 47 minutes]`),
+2. adds a line to `crashes.log`,
+3. exits with **code 3** so the supervisor restarts it.
+
+Every one of these steps is time-bounded, so the exit happens even if logging
+or the disk is wedged. Current heartbeat ages are on `/status` → `liveness`.
+
+### Crash reporting & auto-restart
+
+Every long-lived goroutine runs under `guard()`: a panic writes a detailed
+**`crash-<timestamp>.log`** (panic, stack, and a runtime snapshot — server,
+map, mod, replay phase, both pipeline states, director state, the last ~20
+feed events, OBS scene, goroutines, memory), appends to `crashes.log`, and
+re-execs the agent, which re-adopts the live ET. More than 5 crashes in 2
+minutes trips a **crash-loop breaker** and stops auto-restart. The last crash
+is shown on `/status` → `last_crash`.
+
+`recover()` cannot catch fatal runtime errors (`concurrent map writes`, OOM)
+or `os.Exit`; for those the autostart task captures stderr into
+`crash-stderr.log` and restarts the process.
+
+### Autostart (Windows Task Scheduler)
+
+The machine auto-logs in, the Task Scheduler starts the agent in the
+interactive session, and **restarts it whenever it exits non-zero** (every
+30 s, up to 1000 times). Deliberately **not a Windows service**: ET and OBS
+need a desktop and GPU, which session 0 does not have.
+
+From an elevated PowerShell in [`deploy/`](deploy):
+
+```powershell
+.\install-autostart.ps1 -InstallDir C:\wolffiles_agent -User $env:USERNAME
+```
+
+`wolftv-agent.exe` and `config.json` must already be in `InstallDir`. The task
+runs
+
+```
+cmd /c "cd /d <InstallDir> && wolftv-agent.exe config.json 2>> crash-stderr.log"
+```
+
+Verify the safety net:
+
+```powershell
+Stop-Process -Name wolftv-agent -Force
+# ~30 s later:
+Get-Process wolftv-agent   # back; /status shows adopted: true, broadcast never dropped
+```
+
+### Files the agent writes
+
+All next to the binary / `config.json`, all git-ignored:
+
+| file | content |
+|---|---|
+| `wolffiles-agent.log` | the log (`log_file`) |
+| `live-state.json` | server pool / password / overlay for re-adoption (0600) |
+| `director.json` | auto-director settings changed via the API |
+| `crash-<ts>.log` | one per panic |
+| `hang-<ts>.log` | goroutine dump of a liveness stall |
+| `crashes.log` | one line per crash or stall |
+| `crash-stderr.log` | fatal runtime errors (from the autostart redirect) |
+
+## Replay cinema
+
+The agent runs **two ET instances** that share no mutable state:
 
 | | **live** | **replay** |
 |---|---|---|
-| homepath | your live homepath | **the same one** (see below) |
+| homepath | your live homepath | **the same one** (it holds the pk3s the demos need) |
 | ET profile | yours | `replay_profile` (default `wolftv-replay`) |
 | `fs_game` | the server's mod | **the mod that recorded the demo** |
-| ET install / pk3s | same install | same install |
-| pipeline port | `pipe_addr` | `replay_pipe_addr` |
-| streaming | yes | no |
-| demo recording | yes (`cl_wtvDemo 1`) | no (forced `cl_wtvDemo 0`) |
-| audio device | yes | no (forced `s_initsound 0`) |
-| auto-director | yes | no (the replay orchestrator drives the camera) |
-| lifetime | always on | started on demand, stopped after `replay_idle_stop_sec` idle |
+| pipeline | `pipe_addr` | `replay_pipe_addr` |
+| streaming / recording / audio | yes / yes / yes | no / no / no |
+| camera | auto-director | the replay orchestrator |
+| lifetime | always on | on demand, stopped after `replay_idle_stop_sec` idle |
 
-**The replay instance shares the live `fs_homepath`.** It is not an oversight:
-a demo only plays if the client has the pk3s it references — the maps and the
-mod — and those were downloaded into the *live* homepath over months of
-streaming. A separate, empty homepath fails playback with a checksum error, so
-`replay_homepath` is gone; the instances are separated by ET profile instead.
-
-The two instances **share no mutable state**. The live instance is `st`; the
-replay instance is `rp`, each with its own mutex, pipeline goroutine and event
-gating (`feedEvents` off for replay, so replayed demos never pollute the live
-kill/highlight feed). Process kills are **by PID** — the old
-`taskkill /IM <exe>` name sweep, which would have killed *both* ET processes,
-is used only in single-instance mode.
-
-**The live broadcast is never disrupted.** Every replay failure mode — instance
-won't start, demo missing, pipeline dead, OBS switch fails, operator aborts —
-funnels through one exit path that logs the error, stops touching the replay,
-and makes sure OBS is back on the **live** scene. Nothing in the replay path
-signals the live instance.
+**The live broadcast is never disrupted.** Every replay failure — instance
+won't start, demo missing, pipeline dead, OBS switch fails, operator abort —
+ends in one exit path that stops touching the replay and puts OBS back on the
+live scene. Replayed demos never feed the live highlight timeline. Only one
+replay at a time (`409` otherwise).
 
 ### Replay flow
 
-1. **Ensure the replay instance is up *and running the demo's mod*.** Spawn it
-   if needed (shared homepath, own profile, port, title, recording off) and wait
-   for its pipeline hello, with a timeout. A warm instance is **never reused
-   across mods** — a demo is only playable by the mod that recorded it, so a
-   request for a different mod restarts the instance with the right `fs_game`.
-2. **Load the demo** with `wtvdemo <mod>/<file>` over the replay pipeline — the
-   segment's path relative to the client's demo root (`cl_wtvDemoPath`),
-   bypassing the `fs_game`-relative lookup that plain `demo` does.
-3. **Force the resolution** (the demo's mod just loaded and clobbered it — see
-   below). Send `r_mode -1` / `r_customwidth W` / `r_customheight H` /
-   `vid_restart` for the configured preset over the replay pipeline, and wait
-   for the renderer to re-init before the OBS cut, so viewers never see the
-   flicker. Done *before* the seek (so the mod's `vid_restart` can't race it).
-4. **Seek.** Set `timescale <replay_seek_timescale>` to fast-forward, then drop
-   back to slow motion shortly before the window.
-   *The WTV status protocol does not report the client's server time*, so
-   elapsed demo time is estimated as `wall_time × timescale`. This biases toward
-   **undershoot** (arriving a little early is safe; overshooting the highlight
-   is not) — at a high timescale the client often can't render fast enough, so
-   real demo time advances *slower* than the estimate. A fixed safety margin
-   widens that bias.
-5. **Cut OBS to the replay scene** (only *after* the timescale change succeeds,
-   so a failed OBS switch never shows a fast-forward on the live scene).
-6. **Play** `replay_pre_sec` before to `replay_post_sec` after the highlight at
-   `replay_speed` (slow motion).
-7. **Cut OBS back to the live scene.**
-8. Leave the replay instance **warm** for `replay_idle_stop_sec`, then stop it
-   (ET start is slow; a warm instance makes back-to-back replays fast).
+1. Make sure the replay instance runs **the demo's mod** (a warm instance is
+   never reused across mods), wait for its pipeline hello.
+2. Load the demo with `wtvdemo <mod>/<file>`.
+3. Force the stream resolution over the pipeline and wait for the renderer.
+4. Seek with a high `timescale`, drop to slow motion shortly before the window.
+5. **Cut OBS to the replay scene** — only after the seek succeeded.
+6. Play `replay_pre_sec` before to `replay_post_sec` after the highlight at
+   `replay_speed`.
+7. Cut back to live; keep the instance warm for back-to-back replays.
 
-> **Why force the resolution over the pipeline?** The launch args carry the
-> right resolution and the instance starts at it — but each mod's cgame loads
-> *last*, applies its own persisted video cvars (often `r_mode 6` = 720p) and
-> does its own `vid_restart`, so the mod wins and every replay ends up 720p.
-> The agent is the only thing that can run *after* the mod, so it re-forces the
-> resolution over the pipeline (step 3). Fixing it in the profile config is a
-> dead end: each mod has its own `<mod>/profiles/<replay_profile>/etconfig.cfg`,
-> the broadcast rotates across many mods, and a brand-new mod profile starts
-> wrong again. If the resolution-force or its `vid_restart` fails/times out, the
-> replay carries on anyway (a 720p replay beats one stranded on the replay
-> scene). **The auto-director does the same force during preparation**, before
-> the lull cut. The re-init *timing* (how long to wait) needs a live check on
-> the Windows box.
->
-> If the replay instance logs `couldn't load
-> profiles/<replay_profile>/etconfig.cfg` (a manually-edited config saved in a
-> non-ASCII encoding, e.g. PowerShell `Set-Content`'s default), just **delete
-> that profile directory** — ET recreates it, and with the pipeline force above
-> its contents no longer matter for resolution.
+<details>
+<summary><b>Why the resolution is forced, and how seeking is estimated</b></summary>
 
-Only **one replay at a time** — a second `POST /replay` returns `409`.
+The launch args carry the right resolution, but each mod's cgame loads last,
+applies its own persisted video cvars (often `r_mode 6` = 720p) and does its
+own `vid_restart` — so the mod wins. The agent is the only thing that can run
+*after* the mod, so it re-sends `r_mode -1` / `r_customwidth` /
+`r_customheight` / `vid_restart` and waits for the re-init before the cut.
+Fixing it in the profile config is a dead end: every mod has its own
+`<mod>/profiles/<replay_profile>/etconfig.cfg`. If the force fails, the replay
+carries on (a 720p replay beats one stranded on the replay scene). If the
+replay instance logs `couldn't load profiles/<replay_profile>/etconfig.cfg`
+(e.g. saved as UTF-16 by PowerShell), delete that profile directory.
+
+The WTV status protocol does not report the client's server time, so elapsed
+demo time while seeking is estimated as `wall_time × timescale`. This biases
+toward **undershoot** (arriving early is safe, overshooting is not) and a
+safety margin widens it. `replay_seek_mode: "fastforward"` uses the client's
+parse-level `fastforward` command instead — accurate and near-instant, but
+still pending a live A/B (default `timescale`).
+</details>
 
 ### Replay API
 
@@ -150,474 +362,158 @@ GET  /replay/segments
   -> {"segments":[{"file","path","map","mod","mod_source","seg_start_svtime",
                    "seg_end_svtime",
                    "highlights":[{"kind","player","score","svtime",
-                                  "offset_ms","label"}]}]}   # newest first
-     # path = "<mod>/<file>", relative to the client's demo root
-     # mod  = the fs_game needed to play the segment back;
-     # mod_source = field (client-reported) | directory (from path) | unknown
-     # mod "" / unknown -> that segment cannot be replayed
+                                  "offset_ms","label","replayable"}]}]}   # newest first
 
 POST /replay
-  {"file":"wtv_supply_123456.dm_84","svtime":130000}         # highlight-based
-  or {"file":"...","offset_ms":45000}                        # explicit offset
-  optional overrides: "pre_sec","post_sec","speed"
-  -> 200 {"ok":true,"file","path","mod","mod_source","instance_action":
-          "reuse|start|restart","offset_ms","eta_sec"}
-  -> 409 if a replay is already running
-  -> 400 on unknown file / offset outside the segment / undeterminable mod
+  {"file":"wtv_supply_123456.dm_84","svtime":130000}     # around a highlight
+  or {"file":"...","offset_ms":45000}                    # explicit offset
+  optional: "pre_sec","post_sec","speed"
+  -> 200 {"ok":true,"file","path","mod","mod_source",
+          "instance_action":"reuse|start|restart","offset_ms","eta_sec"}
+  -> 409 replay already running · 400 unknown file / offset / undeterminable mod
 
-POST /replay/stop      -> aborts, cuts back to the live scene immediately
-GET  /replay/status    -> {"active","phase":"idle|starting|loading|seeking|
-                           prepared|playing|returning","file","mod","offset_ms",
-                           "started_at","instance_up","instance_mod"}
+POST /replay/stop      -> abort, cut back to live immediately
+GET  /replay/status    -> {"active","phase":"idle|starting|loading|seeking|prepared|
+                           playing|returning","file","mod","offset_ms","started_at",
+                           "instance_up","instance_mod"}
 ```
 
 ### Automatic replay director
 
-A demo records only what the live camera was following, so **a highlight can be
-replayed only if the camera was on the player who made it.** Every highlight in
-`/events` and `/replay/segments` therefore carries `replayable` (plus `followed`
-/ `followed_slot`); the panel greys out the rest, and the auto-director never
-picks them.
+A demo only records what the live camera followed, so **a highlight is
+replayable only if the camera was on the player who made it** — every
+highlight carries `replayable`, the panel greys out the rest.
 
-- **Camera by heat.** The live camera is steered toward the player with the most
-  recent-kill *heat* (each kill weighted `0.5^(age/half-life)`), so it is already
-  on whoever is most likely to make the next multikill. Humans break ties;
-  `dir_min_sec` is the floor, but a heat spike cuts early.
-- **Cut on a lull.** Like a sports broadcast, the director replays during a quiet
-  moment (no kills/objectives for `lull_sec`), never mid map change, never while
-  the live pipeline is down, spaced by `min_interval_sec` and capped per map.
-- **Prepared ahead of time.** As soon as a good candidate exists, the warm replay
-  instance loads the demo, seeks to the window and **holds**, so the lull cut is
-  instant instead of paying the ~40s cold cost.
+- **Camera by heat** — each kill weighs `0.5^(age/half-life)`; the camera
+  follows the hottest player, a heat spike cuts early past `dir_min_sec`.
+- **Cut on a lull** — replays air after `lull_sec` without kills/objectives,
+  never mid map change or with the live pipeline down, spaced by
+  `min_interval_sec`, capped per map.
+- **Prepared ahead** — the warm replay instance loads, seeks and **holds**, so
+  the cut is instant instead of a ~40 s cold start.
 
-It is **off by default** (`auto_replay:false`) and the manual `/replay` path is
-unaffected by it.
+Off by default. Settings live in **`director.json`** (never in the
+hand-maintained `config.json`) and are changed live:
 
 ```
-GET  /director/config  -> the current settings (see director.json below)
-POST /director/config  {"lull_sec":8,"auto_replay":true, ...}   # partial, live
-  -> applies immediately and persists to director.json
-
-GET  /director/status
-  -> {"auto_enabled",
-      "candidates":[{"file","player","score","age_sec","offset_ms",
-                     "eligible",...}],          # ranked best-first
-      "last_replay_at","next_eligible_at","quiet_for_sec","lull_sec",
-      "map_replays","per_map_cap",
-      "prepared":{"file","mod","phase","held","holding_for_sec"}}
+GET  /director/config
+POST /director/config  {"auto_replay":true,"lull_sec":8}   # partial, applied + persisted
+GET  /director/status  -> ranked candidates, last/next replay, quiet time, prepared clip
 ```
 
-**Runtime settings live in `director.json`**, written next to `config.json`
-(never rewriting the hand-maintained `config.json`). It is created on first
-`POST /director/config` and reloaded at startup:
-
-```
+```json
 { "auto_replay": false,
   "heat_window_sec": 30, "heat_half_life_sec": 8, "heat_spike_factor": 2.0,
   "lull_sec": 6, "min_interval_sec": 180, "min_highlight_age_sec": 60,
   "per_map_cap": 3, "pre_sec": 8, "post_sec": 5, "speed": 0.4 }
 ```
 
-> **Hold caveat (needs a live check).** Preparation holds the seeked demo with
-> `timescale 0`. Whether ET truly freezes the demo parse there (vs. drifting)
-> was not verifiable on the dev box. If a prepared replay starts late, that is
-> why — disable `auto_replay`; the manual path (which seeks and plays in one go)
-> is unaffected. `replay_seek_mode:"fastforward"` switches the seek to the
-> client's parse-level `fastforward` command (accurate, near-instant, but also
-> pending a live A/B; default `timescale`).
+> **Hold caveat:** preparation holds the seeked demo at `timescale 0`. If a
+> prepared replay starts late, disable `auto_replay`; the manual path is
+> unaffected.
 
-### Locating demos, and the mod
+<details>
+<summary><b>Where demos live and how the mod is determined</b></summary>
 
-The client writes all demos into one root under `fs_homepath`
-(`cl_wtvDemoPath`, mirrored by `replay_demo_dir`, default `wtvdemos`) — no
-longer under `<fs_game>/` — with **one sub-directory per mod**:
+The client writes demos into one root under `fs_homepath` (`cl_wtvDemoPath`,
+mirrored by `replay_demo_dir`, default `wtvdemos`), one sub-directory per mod:
 
 ```
 <live_homepath>/<replay_demo_dir>/<mod>/wtv_<map>_<svtime>.dm_84
-e.g.  wtvdemos/silent/wtv_axislab_final_45318300.dm_84
 ```
 
-`live_homepath` is auto-detected from `et_args` (`+set fs_homepath …`); set it
-explicitly if it is not passed as an ET arg. The agent only uses that path to
-check the file is still on disk; the client resolves the demo itself from the
-`<mod>/<file>` it is handed.
+`live_homepath` is auto-detected from `+set fs_homepath` in `et_args`. A demo
+can only be played by the mod that recorded it; the agent takes the mod from
+the segment's `mod` field, else from the directory of its path, else the
+segment is reported with `mod_source: "unknown"` and rejected. Nothing is
+parsed from the filename — mod and map names can both contain underscores.
+</details>
 
-A demo can only be played back by **the mod that recorded it**. The agent takes
-that mod, in order, from:
+<details>
+<summary><b>Sharing one homepath safely</b></summary>
 
-1. the `mod` field on the demo-segment pipeline message (the client reports it),
-2. the mod **directory** of the reported `path` (`silent/wtv_…`),
-3. nothing — the segment is reported with `mod_source: "unknown"` and `POST
-   /replay` rejects it with a clear error. That is what happens to demos
-   recorded before the client moved to per-mod directories: they are not
-   playable through this path.
-
-Nothing is parsed out of the filename. A mod name (`no_quarter`) and a map name
-(`etl_sp_delivery`) can both contain underscores, so `wtv_<mod>_<map>_<svtime>`
-could not be split back apart unambiguously — which is exactly why the client
-puts the mod in a path segment instead.
-
-There is no `fs_game` config field any more — it is per demo, not per install.
-
-### Sharing one homepath safely
-
-Two ET processes in one homepath can collide. What the replay instance does
-about it, and what is left for you:
-
-| shared thing | guard |
+| shared thing | guard on the replay instance |
 |---|---|
-| `profiles/<x>/profile.pid` | `+set cl_profile <replay_profile>` **and** an explicit `+set com_pidfile profiles/<replay_profile>/profile.pid` |
-| audio device | `+set s_initsound 0` — no second process fighting for it |
-| `etl.db` (SQLite) | `+set db_mode 1` (in-memory) — the shared DB file is never opened |
-| `etconsole.log` | `+set logfile 0` — ET opens that file **truncating**, which would eat the live instance's log |
-| demo files | `+set cl_wtvDemo 0` — the replay instance never records |
-| downloads | the replay instance never connects (`+connect` is stripped), so it never downloads. The live instance's demo-ring deletion can fail on a demo the replay instance has open — the file simply survives one rotation |
-| `etconfig.cfg` | **not fully solvable from the agent** — see below |
+| `profiles/<x>/profile.pid` | `+set cl_profile <replay_profile>` and an explicit `com_pidfile` |
+| audio device | `+set s_initsound 0` |
+| `etl.db` | `+set db_mode 1` (in-memory) |
+| `etconsole.log` | `+set logfile 0` (ET truncates it on open) |
+| demo files | `+set cl_wtvDemo 0` |
+| downloads | never connects (`+connect` stripped) |
+| `etconfig.cfg` | **not solvable from the agent** — see below |
 
-`cl_profile` does *not* isolate the config write. It is `CVAR_ROM`, and
-`Cvar_Get` force-resets a ROM cvar that the user set on the command line
-(`cvar.c`, `CVAR_USER_CREATED` + `CVAR_ROM` → latched to the engine default),
-so by the time `CL_Init` has run `cl_profile` is empty again. It still works for
-the *startup* config exec and for `com_pidfile`, because both are read before
-`CL_Init` — but `Com_WriteConfiguration` runs from `Com_Frame` whenever an
-archived cvar changes, and by then it writes plain
-`<fs_homepath>/<fs_game>/etconfig.cfg` for **both** instances.
-
-The practical guard is on the live side: **pin every cvar the live instance
-depends on in `et_args`**. Command-line `+set` is applied *after* the config
-file is exec'd, so what the replay instance persists cannot change live
-behaviour. The agent logs which of the cvars it forces are not pinned in
-`et_args` when replay is enabled. (A complete fix belongs in the client: force
-`cl_profile` back after `CL_Init` when `cl_wtvPort` is set.)
+`cl_profile` is `CVAR_ROM` and is reset after `CL_Init`, so both instances end
+up writing the same `<fs_homepath>/<fs_game>/etconfig.cfg`. The practical
+guard: **pin every cvar the live instance depends on in `et_args`** —
+command-line `+set` is applied after the config is exec'd. The agent logs
+which forced cvars are not pinned.
+</details>
 
 ### Dry run
 
-`dry_run: true` (or the `-dry-run` flag) exercises the **entire** replay
-orchestration — mod resolution, instance start, `wtvdemo`, timescale seek, both
-OBS scene cuts, and the playback waits — **without spawning ET or touching
-OBS**. Every step is logged instead, including the resolved path, the mod, the
-on-disk location, and whether the warm instance would have to be restarted:
+`dry_run: true` (or `-dry-run`) runs the **entire** replay orchestration —
+mod resolution, instance start, `wtvdemo`, seek, both OBS cuts, the waits —
+without spawning ET or touching OBS, logging every step instead.
 
 ```sh
-./wolftv-agent -dry-run           # or set "dry_run": true in config.json
+./wolftv-agent -dry-run
 curl -H 'Authorization: Bearer <token>' \
-     -d '{"file":"wtv_supply_1.dm_84","offset_ms":45000}' \
-     http://127.0.0.1:8788/replay
-# replay: accepted silent/wtv_supply_1.dm_84 (mod silent via field, instance: start) ...
-# replay: [dry-run] demo "silent/wtv_supply_1.dm_84" (mod "silent", on disk
-#         C:\Stream\livehome\wtvdemos\silent\wtv_supply_1.dm_84) -- would start the replay instance
-# replay: exec "wtvdemo silent/wtv_supply_1.dm_84"
+     -d '{"file":"wtv_supply_1.dm_84","offset_ms":45000}' http://127.0.0.1:8788/replay
 ```
 
-## Requirements
+## PK3 cleanup on rotation
 
-- Go 1.21+ (to build)
-- OBS with obs-websocket (bundled in OBS 28+)
-- A patched WolfTV / ET:Legacy client that speaks the WTV pipeline protocol
-- On the streaming host: audio loopback (e.g. VB-CABLE on Windows) if you
-  use the silence monitor
-
-## Build
-
-```sh
-# native
-go build -ldflags "-s -w" -o wolftv-agent .          # Linux
-go build -ldflags "-s -w" -o wolftv-agent.exe .       # Windows
-
-# cross-compile
-GOOS=linux   GOARCH=amd64 go build -o wolftv-agent .
-GOOS=windows GOARCH=amd64 go build -o wolftv-agent.exe .
-```
-
-Prebuilt binaries for both platforms are attached to each
-[release](https://github.com/wolffileseu/wolftv-agent/releases).
-
-## Configure & run
-
-1. Copy `config.example.json` to `config.json` and fill in your values —
-   at minimum the `token` (a long random string, shared with the panel),
-   the paths to the ET client and OBS, and your obs-websocket password.
-2. Run the binary in the same directory as `config.json`:
-   ```sh
-   ./wolftv-agent            # Linux
-   wolftv-agent.exe          # Windows
-   ```
-3. Point the [panel](https://github.com/wolffileseu/wolftv-panel) at the
-   agent's URL and token.
-
-### Resolution
-
-Set `"resolution"` to a preset instead of hand-editing `r_mode` /
-`r_customwidth` / `r_customheight` in `et_args`:
-
-| preset | pixels |
-|--------|--------|
-| `720p`  | 1280×720  |
-| `1080p` | 1920×1080 |
-| `1440p` | 2560×1440 |
-| `2160p` | 3840×2160 |
-
-It is applied to **both** the live and replay instances. Explicit `r_custom*`
-already in `et_args` wins (and is logged once), so existing configs are
-unchanged. An unknown value warns and falls back to `1080p`. Leave it empty to
-drive resolution purely from `et_args`.
-
-### Live reconfiguration — `/reload`
-
-`POST /reload` re-reads `config.json` without restarting, so a settings change
-does not cost a remote session. It reports what took effect and what is still
-pending a restart:
-
-```json
-{ "ok": true,
-  "changed": ["dir_min_sec", "scene_replay", "obs_password"],
-  "needs_restart": ["listen", "et_args"] }
-```
-
-- **Applied live** (`changed`): director timings, audio thresholds, scene names,
-  OBS address/password/path, watchdog and server-pool settings, replay window
-  defaults, disk path.
-- **Needs a restart** (`needs_restart`): `listen`, `token`, `pipe_addr`,
-  `replay_pipe_addr`, `et_path`, `et_exe_name`, `et_args`, `live_homepath`,
-  `replay_enabled`, `resolution`, `log_file` — these are bound at process start
-  or only read when ET launches. Change them, then `POST /restart`.
-
-If the new file fails to parse or validate (e.g. a short `token`), the running
-config is kept and `/reload` returns the error — the agent is never left
-half-configured.
-
-### Agent restart — `/restart`
-
-`POST /restart` re-execs the agent binary (same working directory and
-arguments) and lets the old process exit, so a change that needs a restart
-(see the list above) does not require remote access. It **refuses with `409`
-while a replay is in flight**, so a restart can't strand the broadcast on the
-replay scene.
-
-**The live ET is left running** and the new process re-attaches to it through
-the control pipe (adoption), so the broadcast is seamless across the restart —
-the pipeline reconnects (it dials on an adopted instance too), and the new
-process **recovers the server pool / password / overlay from `live-state.json`**
-(written next to `config.json` on every deploy) so it can keep *and relaunch*
-the broadcast. On startup the agent also adopts any ET already answering the
-pipe, so a crash-restart re-attaches too.
-
-An **adopted ET is fully watched, exactly like a spawned one** — it just judges
-liveness by its control pipe instead of a child-process handle. If it dies, the
-watchdog relaunches it from the recovered pool. The only hands-off state is a
-brief (~15 s) grace right after adoption while the pipe reattaches; after that
-the instance is watched normally. If an adopted ET dies and no `live-state.json`
-was recoverable, the watchdog logs a **loud error every cycle**
-(`adopted instance down and cannot relaunch — …`) rather than going silent, and
-a panel `/start` restores it. (A permanent hands-off state was a
-silent-broadcast-death bug and has been removed.)
-
-> This is a **spawn-and-exit**, not a Windows service restart. The agent must be
-> started from the **interactive session** (ET needs a desktop and GPU access),
-> so `/restart` is not a substitute for the Task Scheduler autostart — it only
-> replaces the *running* agent with a fresh one in the same session.
->
-> The adoption path (re-attaching to a live ET, seamless broadcast) needs a live
-> check on the streaming box; it can't be exercised without a real ET + OBS.
-
-### PK3 cleanup on rotation
-
-The shared homepath fills over time with auto-downloaded pk3s. When
-`rotate_pk3_clear` is on, every server rotation (`/switch`, and the watchdog's
-own re-deploys) becomes a chance to sweep, per-folder, using either a
-whitelist or a blacklist:
+With `rotate_pk3_clear`, every rotation (`/switch` and watchdog redeploys)
+sweeps auto-downloaded pk3s out of the shared homepath, per folder:
 
 ```json
 "rotate_pk3_clear": true,
-"rotate_pk3_homepath": "C:\\Users\\wahke\\Documents\\ETLegacy",
+"rotate_pk3_homepath": "",
 "rotate_pk3_rules": [
   { "folder": "dlcache", "mode": "blacklist", "list": [] },
-  { "folder": "nq",      "mode": "whitelist", "list": ["nq_v1.2.9_3.pk3", "nq_b_v1.2.9_6.pk3"] },
-  { "folder": "jaymod",  "mode": "whitelist", "list": ["jaymod-2.2.0.pk3"] },
-  { "folder": "silent",  "mode": "whitelist", "list": ["silent-0.9.0.pk3", "zzz_merged_v1.pk3"] },
-  { "folder": "nitmod",  "mode": "whitelist", "list": ["nitmod_2.3.5.pk3", "x_nitmod_skin.2.7.pk3"] }
+  { "folder": "silent",  "mode": "whitelist", "list": ["silent-0.9.0.pk3", "zzz_merged_v1.pk3"] }
 ]
 ```
 
-- **whitelist** — keep the listed files, delete every other `*.pk3` in the
-  folder. Used for mod folders: the mod's own paks are protected, downloaded
-  junk is removed.
-- **blacklist** — delete only the listed files, keep the rest. Used for
-  `dlcache`: keep downloaded maps, remove only specifically-named ones.
-- **whitelist with an empty list** — clears the entire folder of pk3s. Valid
-  and powerful; the log emits a loud warning so it is never a silent surprise.
+- **whitelist** — keep the listed files, delete every other `*.pk3`
+  (empty list = clear the folder, loudly logged).
+- **blacklist** — delete only the listed files.
 
-**Sequencing** (fixed):
+Sequence: rotation → **both ET instances shut down** → rules run → ET starts on
+the new server. This forces the kill+start path (~10–15 s black between
+servers) instead of the seamless pipeline `connect`.
 
-1. rotation triggers (`/switch`, watchdog redeploy)
-2. **ET is shut down** — both the live and the warm replay instance, since they
-   share the homepath and files would be locked
-3. per-folder rules run
-4. ET is started on the new server (it re-downloads what it needs)
-
-Because ET is fully stopped for step 3, `rotate_pk3_clear` **forces the
-kill+start path** even when pipeline `connect` would otherwise be seamless. If
-you don't want the ~10-15s black between servers, leave this off.
-
-**Hard safety rules** (non-negotiable, tested):
-
-- `etmain` is **never** touched, regardless of config. `parsePK3Rules` refuses
-  any rule targeting etmain at load time, and `applyRule` has a second guard so
-  a future refactor cannot bypass it. Deleting `pak0.pk3` / `mp_bin.pk3` bricks
-  ET; that must be impossible via this feature.
-- Only `*.pk3` files (case-insensitive) directly inside the configured folder.
-  Sub-directories and other extensions are ignored.
-- Paths are resolved and re-symlink-checked; any escape from `rotate_pk3_homepath`
-  is refused, with the file left alone.
-- Every deletion is logged with the folder, filename and total size freed.
-  Missing folders and empty rule sets are no-ops (not errors).
-
-All three fields are hot-reloadable via `/reload`; the new values take effect
-on the next rotation.
-
-### Crash reporting & auto-restart
-
-Every long-lived goroutine (pipeline, director, watchdog, replay orchestrator,
-audio/system/GPU monitors, Twitch, HTTP handlers via the `net/http` server) is
-wrapped in `guard()`, which recovers panics, writes a **detailed** crash report
-to disk and re-execs the agent. The replacement adopts the live ET through the
-existing `/restart` path, so the broadcast survives.
-
-**On disk:** a per-crash `crash-<timestamp>.log` and a rolling `crashes.log`,
-both next to the agent binary. Each report contains the panic value, the full
-stack trace, and a **runtime context snapshot** — current server / map / mod,
-replay phase, both pipeline states, director state, last ~20 event-feed
-entries, OBS scene, goroutine count, memory. The context is the missing piece
-after the earlier silent post-replay deaths; the stack alone couldn't tell you
-whether ET was still alive or what the director was doing.
-
-**Crash-loop breaker.** More than 5 crashes inside 2 minutes stops the
-auto-restart and logs loudly. A tight loop must not hammer ET/OBS forever;
-after the breaker trips the operator (or Task Scheduler's own restart
-policy — see below) takes over.
-
-**On `/status`:** the last crash is exposed as
-`last_crash: {time, subsystem, summary, report_file, restart_count}` so the
-panel can show "agent restarted itself at HH:MM because X".
-
-**What recover() cannot catch.** `os.Exit`, fatal runtime errors
-(`fatal error: concurrent map writes`, out-of-memory, deadlock detection) and
-the Go runtime itself dying. For those the backstop is **launching with stderr
-captured** — see the autostart section below. The agent MUST be started as:
-
-```
-wolftv-agent.exe 2> crash.txt
-```
-
-so the runtime's fatal message lands in a file even when nothing in Go can run
-any more. The Task Scheduler "restart on failure" then brings the process back
-and `adoptLiveET` re-attaches to the live ET.
-
-### Autostart (Windows Task Scheduler)
-
-The agent survives without RDP: on boot the machine auto-logs in, the Task
-Scheduler starts the agent in the interactive session, and if the agent ever
-exits the scheduler restarts it. This is a **second safety net beneath the
-in-process crash-restart** (see "Crash reporting"): the in-process restart
-handles Go panics; the scheduler handles the runtime deaths recover() cannot
-catch (`fatal error: concurrent map writes`, OOM, deadlock detection) and any
-crash-loop-breaker trip.
-
-**Deliberately NOT a Windows service.** ET and OBS need a **desktop and GPU
-access**; a service session (session 0) has neither. The agent runs in the
-logged-in interactive session, which does. The trade-off is that the machine
-must auto-login after reboot — with AnyDesk holding the session open, that is
-the current model.
-
-**Install** (from an elevated PowerShell in `deploy/`):
-
-```powershell
-.\install-autostart.ps1 -InstallDir C:\wolftv -User $env:USERNAME
-```
-
-The script patches `deploy/wolftv-agent-task.xml` with the install directory
-and the user account, then imports it. `wolftv-agent.exe` and `config.json`
-must already be under `InstallDir`. Re-running the installer replaces the task.
-
-The Exec line the task runs is:
-
-```
-cmd /c "cd /d <InstallDir> && wolftv-agent.exe config.json 2>> crash-stderr.log"
-```
-
-The **`2>> crash-stderr.log`** redirect is the point of using `cmd /c`: without
-it, a fatal runtime error leaves nothing on disk at all — Go writes the message
-to stderr and the process ends before anything else can run. With the redirect,
-even a `fatal error: concurrent map writes` lands in `crash-stderr.log` and the
-scheduler restarts the agent, which then re-attaches to the live ET via the
-existing adoption path (`adoptLiveET`, strengthened to close a hung ET instead
-of adopting a corpse).
-
-**Verify by killing the agent:**
-
-```powershell
-Stop-Process -Name wolftv-agent -Force
-# ~30s later:
-Get-Process wolftv-agent  # scheduler brought it back
-```
-
-The agent's `adoptLiveET` should re-attach to the still-running ET; the panel
-`/status` reports `adopted: true` briefly and the broadcast never drops.
-
-### Security
-
-The agent's control port lets a caller drive your stream and run client
-console commands. **Firewall the port to the panel host only** and use a long
-random `token`. Never expose it to the open internet with the default token.
+**Hard safety rules:** `etmain` is never touched (refused at load and guarded
+again at delete), `wolftv_assets.pk3` and base paks are protected, only
+`*.pk3` directly in the folder, symlink/`..` escapes refused, every deletion
+logged. All three keys are hot-reloadable.
 
 ## Twitch integration
 
-Optional. The agent can set the channel **title** on every server switch and
-drop **stream markers** on replays. Everything is inert unless
-`twitch_enabled`, and — like the replay path — a Twitch failure never disturbs
-the broadcast or blocks a switch; it just logs.
+Optional and isolated: a Twitch failure never disturbs the broadcast. When
+`twitch_enabled`, the agent sets the channel **title** on every server switch
+and drops **stream markers** when a replay airs.
 
-### One-time authorization (do this once, as the channel owner)
+<details>
+<summary><b>One-time authorization (channel owner)</b></summary>
 
-The agent needs a token with the `channel:manage:broadcast` scope. User access
-tokens expire in ~4 h, so the agent stores a **refresh token** and mints access
-tokens itself. Minting the refresh token is a one-time manual step:
-
-1. **Register an application** at
-   [dev.twitch.tv/console/apps](https://dev.twitch.tv/console/apps): OAuth
-   redirect URL `http://localhost:3000`, category anything. Note the
-   **Client ID** and generate a **Client Secret**.
-
-2. **Authorize once** (the channel owner must be the one who authorizes). Open
-   this URL in a browser logged in as the channel account, replacing
-   `CLIENT_ID`:
-
+1. Register an app at [dev.twitch.tv/console/apps](https://dev.twitch.tv/console/apps)
+   with redirect URL `http://localhost:3000`; note the **Client ID**, create a
+   **Client Secret**.
+2. Open, logged in as the channel account:
    ```
    https://id.twitch.tv/oauth2/authorize?client_id=CLIENT_ID&redirect_uri=http://localhost:3000&response_type=code&scope=channel:manage:broadcast
    ```
-
-   Approve. The browser redirects to `http://localhost:3000/?code=AUTH_CODE&...`
-   (the page won't load — that's fine). Copy the `code` value from the address
-   bar.
-
-3. **Exchange the code for a refresh token** (the code is valid for a few
-   minutes). Run once, substituting `CLIENT_ID`, `CLIENT_SECRET`, `AUTH_CODE`:
-
+   Approve and copy `code` from the (non-loading) redirect URL.
+3. Exchange it within a few minutes:
    ```sh
    curl -s -X POST https://id.twitch.tv/oauth2/token \
-     -d client_id=CLIENT_ID \
-     -d client_secret=CLIENT_SECRET \
-     -d code=AUTH_CODE \
-     -d grant_type=authorization_code \
+     -d client_id=CLIENT_ID -d client_secret=CLIENT_SECRET \
+     -d code=AUTH_CODE -d grant_type=authorization_code \
      -d redirect_uri=http://localhost:3000
    ```
-
-   The JSON reply contains `refresh_token` — that's the durable one to keep
-   (the `access_token` in the same reply is short-lived and the agent will
-   fetch its own).
-
-4. Put the three values in `config.json`:
-
+   Keep the `refresh_token`; the agent mints its own access tokens.
+4. In `config.json`:
    ```json
    "twitch_enabled": true,
    "twitch_client_id": "…",
@@ -627,90 +523,59 @@ tokens itself. Minting the refresh token is a one-time manual step:
    "twitch_title_template": "Wolffiles.eu 24/7 ET | {map} @ {server} | /connect {serverip}"
    ```
 
-`twitch_broadcaster_id` is resolved from the token on first use if left blank.
-If the refresh token is ever rejected (revoked, or a wrong client secret), the
-agent logs a clear one-time error and disables Twitch for the session — re-run
-the authorization above and restart.
+`twitch_broadcaster_id` is resolved from the token if blank. A rejected
+refresh token disables Twitch for the session with one clear log line.
+</details>
 
-### Title
+**Title** — placeholders `{map}`, `{server}` (colour codes stripped),
+`{serverip}`, `{mod}`, `{players}`; capped at 140 characters on a word
+boundary, dropping the whole `/connect` tail rather than half an IP. Only sent
+when it actually changes.
 
-On each server switch, once the live instance settles on a map, the channel
-title is set from `twitch_title_template`. Placeholders: `{map}`, `{server}`
-(hostname, colour codes stripped), `{serverip}` (ip:port), `{mod}`,
-`{players}`. Unknown/unset placeholders render empty (never the literal token).
-Twitch is only called when the resolved title actually changes.
+**Markers** — `twitch_markers_enabled` marks every aired replay
+(`Replay: Triple kill by Rambo on goldrush`); `twitch_marker_highlights` also
+marks triple kills and up without a replay. Rate-limited, only while live.
 
-The title is capped at Twitch's 140 characters, truncated on a word boundary.
-The default template ends with a plain-text `/connect {serverip}` (not
-clickable on Twitch) — with a long server hostname the 140-cap truncates the
-tail (the IP) first. That's an accepted trade-off; the agent drops the whole
-`/connect {serverip}` tail rather than emit a half-written address.
-
-`twitch_title_template` is hot-reloadable (`/reload`); the credentials need a
-restart. `GET /twitch/status` reports `{ enabled, authorized, broadcaster,
-current_title, last_marker_at }`.
-
-### Stream markers
-
-With `twitch_markers_enabled`, a [stream marker](https://help.twitch.tv/s/article/creating-highlights-and-stream-markers)
-— a timestamped bookmark in the VOD — is dropped whenever a replay airs (auto
-or manual), e.g. `Replay: Triple kill by Rambo on goldrush`. With
-`twitch_marker_highlights` (default **off**), high-value highlights (triple
-kill and up) are also marked even without a replay.
-
-Markers are rate-limited (one per few seconds) and only created while the
-channel is actually live — if the stream is down, they're skipped silently.
-Both flags are hot-reloadable.
-
-## Platform notes
-
-Cross-platform behaviour is handled with Go build tags:
-
-- `platform_windows.go` / `platform_linux.go` — process control
-  (`taskkill` vs `pkill`) and default disk volume.
-- The system monitor (`system.go`) uses
-  [gopsutil](https://github.com/shirou/gopsutil), which is cross-platform.
-- The audio **silence** monitor reads OBS levels, so it works on both. The
-  Windows-only default-audio-**device** check (COM API) has a Linux no-op
-  stub; PipeWire/PulseAudio control can be added later.
-
-## Releasing
-
-The version reported by the binary (startup log, `GET /status.agent_version`,
-`wolftv-agent -version`) comes from the **git tag**, injected at build time
-via `-ldflags "-X main.version=$(git describe --tags --always --dirty)"`. The
-source contains only `var version = "dev"`; there is no hardcoded release
-number to keep in sync, so the tag and what the binary reports can never drift.
-
-**SemVer scheme** (rule of thumb: if a user must change something for the
-update to work, it's MAJOR; if they just get fixes, PATCH; new stuff that
-doesn't break them, MINOR):
-
-- **PATCH** (`v1.0.x`) — bug fixes only. No new features, no config changes.
-- **MINOR** (`v1.x.0`) — new features, backwards compatible: the old
-  `config.json` still works and the same operational setup keeps working.
-- **MAJOR** (`vX.0.0`) — breaking changes: `config.json`, the deploy
-  workflow, or the operational contract needs updating.
-
-**Cutting a release:**
+## Building & releasing
 
 ```sh
-git tag vX.Y.Z
+go build -o wolftv-agent .                                  # native
+GOOS=windows GOARCH=amd64 go build -o wolftv-agent.exe .    # cross-compile
+go vet ./... && go test ./...                               # also green under -race
+```
+
+The version (`--version`, startup log, `/status` → `agent_version`) comes from
+the **git tag**, injected with `-ldflags "-X main.version=<tag>"`; untagged
+builds report `dev`.
+
+**SemVer:** PATCH `v1.0.x` = fixes, MINOR `v1.x.0` = new features with the old
+`config.json` still working, MAJOR = `config.json` or the deploy setup must
+change.
+
+```sh
+git tag -a vX.Y.Z -m "vX.Y.Z: <summary>"
 git push origin vX.Y.Z
 ```
 
-The `release.yml` workflow triggers on `v*` tags, builds Linux and Windows
-binaries with the tag baked in via `-X main.version=${GITHUB_REF_NAME}`, and
-publishes a GitHub release with both artifacts attached.
+The [release workflow](.github/workflows/release.yml) builds Linux and
+Windows binaries for every `v*` tag and attaches them to a GitHub release.
 
-Untagged development builds (or a plain `go build` locally) report `dev`;
-a build off an untagged commit reports something like `v1.0.0-3-gabc1234` —
-either is obviously not a release.
+## Platform notes
+
+- `platform_windows.go` / `platform_linux.go` — process control (`taskkill` /
+  `pkill`), console handling, default disk volume.
+- System stats via [gopsutil](https://github.com/shirou/gopsutil), cross-platform.
+- The audio **silence** monitor reads OBS levels and works on both; the
+  default-playback-**device** check is Windows-only (Linux stub).
+
+## Security
+
+The control port can drive the stream and run client console commands.
+**Firewall it to the panel host** and use a long random `token`; never expose
+it to the internet with the example token.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
-
-Part of the WolfTV project by [wahke](https://wahke.lu) /
-[Wolffiles.eu](https://wolffiles.eu). The panel and the patched ET client
-live in separate repositories.
+MIT — see [LICENSE](LICENSE). Part of the WolfTV project by
+[wahke](https://wahke.lu) / [Wolffiles.eu](https://wolffiles.eu); the panel and
+the patched ET client live in separate repositories.

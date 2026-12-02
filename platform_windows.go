@@ -7,6 +7,7 @@ package main
 
 import (
 	"fmt"
+	"syscall"
 	"time"
 )
 
@@ -33,4 +34,35 @@ func killProcessByNameExcept(exeName string, keepPID int) error {
 	}
 	_, err := runBounded(15*time.Second, "taskkill", args...)
 	return err
+}
+
+// Console mode flags (wincon.h).
+const (
+	enableQuickEditMode = 0x0040
+	enableExtendedFlags = 0x0080
+)
+
+var procSetConsoleMode = syscall.NewLazyDLL("kernel32.dll").NewProc("SetConsoleMode")
+
+// disableQuickEdit turns off QuickEdit on the agent's console window, so a
+// click into it can no longer start a selection that freezes every console
+// write. Returns changed=false with no error when there is no console (e.g.
+// output redirected) or QuickEdit is already off.
+func disableQuickEdit() (changed bool, err error) {
+	h, err := syscall.GetStdHandle(syscall.STD_INPUT_HANDLE)
+	if err != nil {
+		return false, nil
+	}
+	var mode uint32
+	if err := syscall.GetConsoleMode(h, &mode); err != nil {
+		return false, nil // stdin is not a console
+	}
+	if mode&enableQuickEditMode == 0 {
+		return false, nil
+	}
+	newMode := (mode &^ enableQuickEditMode) | enableExtendedFlags
+	if r, _, e := procSetConsoleMode.Call(uintptr(h), uintptr(newMode)); r == 0 {
+		return false, e
+	}
+	return true, nil
 }

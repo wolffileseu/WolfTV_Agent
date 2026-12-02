@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"os"
@@ -368,6 +367,7 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 		lv[k] = int(a.Seconds())
 	}
 	resp["liveness"] = lv
+	resp["console_dropped_lines"] = console.droppedTotal()
 	if lc := getLastCrash(); lc != nil {
 		resp["last_crash"] = map[string]any{
 			"time":          lc.Time.Format(time.RFC3339),
@@ -571,14 +571,32 @@ func main() {
 			handleCrash("main", r, debug.Stack())
 		}
 	}()
+	// First thing: a click into the console window must not be able to freeze
+	// the agent (Windows QuickEdit). Logged once the log sink is up.
+	quickEditOff, quickEditErr := disableQuickEdit()
 	loadConfig()
 	loadDirectorConfig()
+	// Log file first and synchronously (always complete); console through a
+	// non-blocking queue (a stuck console only drops console lines).
+	console = newAsyncConsole(os.Stdout)
+	sink := logSink{console: console}
+	var logOpenErr error
 	if cfg.LogFile != "" {
 		if f, err := os.OpenFile(cfg.LogFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644); err == nil {
-			log.SetOutput(io.MultiWriter(os.Stdout, f))
+			sink.file = f
 		} else {
-			log.Println("log: cannot open", cfg.LogFile, err)
+			logOpenErr = err
 		}
+	}
+	log.SetOutput(sink)
+	if logOpenErr != nil {
+		log.Println("log: cannot open", cfg.LogFile, logOpenErr)
+	}
+	switch {
+	case quickEditErr != nil:
+		log.Println("console: could not disable QuickEdit:", quickEditErr)
+	case quickEditOff:
+		log.Println("console: QuickEdit disabled -- clicking the window can no longer freeze the agent")
 	}
 	st.pipeAddr = cfg.PipeAddr // the live instance uses the existing pipe_addr
 	adoptOrRestartLiveET()     // re-attach to a healthy live ET, or kill a hung one
@@ -626,5 +644,8 @@ func main() {
 	log.Println(startupBanner(cfg.Listen))
 	// serveWithRetry (not ListenAndServe) so a /restart handoff can rebind the
 	// port once the previous process releases it.
-	log.Fatal(serveWithRetry(cfg.Listen, nil))
+	err := serveWithRetry(cfg.Listen, nil)
+	log.Println("http: server stopped:", err)
+	console.flush(2 * time.Second)
+	os.Exit(1)
 }

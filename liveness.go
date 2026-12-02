@@ -106,10 +106,23 @@ func checkLiveness(now time.Time) bool {
 	if len(stalled) == 0 {
 		return false
 	}
-	path := writeGoroutineDump(now, stalled, ages)
-	log.Printf("LIVENESS: %v stalled > %v -- goroutine dump %s -- exiting %d so the supervisor restarts the agent",
-		stalled, limit, path, livenessExitCode)
-	appendCrashesLog(now, "liveness", fmt.Sprintf("stalled: %v", stalled), path)
+	// Every step is bounded: whatever wedged the agent (a stuck console, the
+	// log, the disk) must not also stop it from exiting.
+	pathCh := make(chan string, 1)
+	path := "(dump timed out)"
+	if runWithin(10*time.Second, func() { pathCh <- writeGoroutineDump(now, stalled, ages) }) {
+		path = <-pathCh
+	}
+	runWithin(2*time.Second, func() {
+		appendCrashesLog(now, "liveness", fmt.Sprintf("stalled: %v", stalled), path)
+	})
+	runWithin(2*time.Second, func() {
+		log.Printf("LIVENESS: %v stalled > %v -- goroutine dump %s -- exiting %d so the supervisor restarts the agent",
+			stalled, limit, path, livenessExitCode)
+	})
+	if console != nil {
+		console.flush(time.Second)
+	}
 	livenessExitFn(livenessExitCode)
 	return true
 }

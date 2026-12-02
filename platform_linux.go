@@ -55,3 +55,6 @@ func killProcessByNameExcept(exeName string, keepPID int) error {
 	}
 	return nil
 }
+
+// disableQuickEdit is a Windows console concern; nothing to do on Linux.
+func disableQuickEdit() (changed bool, err error) { return false, nil }
