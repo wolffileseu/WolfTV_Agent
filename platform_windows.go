@@ -7,7 +7,6 @@ package main
 
 import (
 	"fmt"
-	"strings"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -163,19 +162,15 @@ var (
 var procSetConsoleIcon = syscall.NewLazyDLL("kernel32.dll").NewProc("SetConsoleIcon")
 
 // setConsoleIcon puts the WolfTV icon (resource 1 of this exe, see winicon.go)
-// on the console window and its taskbar button. A console window otherwise
-// shows the icon of whoever created the console -- cmd.exe when Task
-// Scheduler starts the agent through it.
-//
-// Two routes, both non-blocking: kernel32!SetConsoleIcon (undocumented but
-// present since XP; the console host then updates title bar and taskbar
-// itself) and WM_SETICON via SendMessageTimeout/ABORTIFHUNG as a fallback.
-// Windows Terminal draws its own tab icons and ignores both. Returns a short
-// description of what happened, for the log.
-func setConsoleIcon() string {
+// on the classic console window (conhost), whose title bar and taskbar button
+// otherwise show the icon of whoever created the console -- cmd.exe when Task
+// Scheduler starts the agent through it. Best effort and silent: Windows
+// Terminal draws its own tab/taskbar icons and cannot be changed from here.
+// Never blocks (SendMessageTimeout with ABORTIFHUNG).
+func setConsoleIcon() {
 	hwnd, _, _ := procGetConsoleWindow.Call()
 	if hwnd == 0 {
-		return "no console window"
+		return
 	}
 	hmod, _, _ := procGetModuleHandleW.Call(0)
 	const (
@@ -188,35 +183,20 @@ func setConsoleIcon() string {
 		iconBig         = 1
 		smtoAbortIfHung = 0x0002
 	)
-	var res []string
 	var small uintptr
-	for _, v := range []struct {
-		which, metric uintptr
-		name          string
-	}{{iconBig, smCxIcon, "big"}, {iconSmall, smCxSmIcon, "small"}} {
+	for _, v := range []struct{ which, metric uintptr }{{iconBig, smCxIcon}, {iconSmall, smCxSmIcon}} {
 		size, _, _ := procGetSystemMetrics.Call(v.metric)
-		hicon, _, lerr := procLoadImageW.Call(hmod, 1 /* MAKEINTRESOURCE(1) */, imageIcon, size, size, lrShared)
+		hicon, _, _ := procLoadImageW.Call(hmod, 1 /* MAKEINTRESOURCE(1) */, imageIcon, size, size, lrShared)
 		if hicon == 0 {
-			res = append(res, fmt.Sprintf("%s icon %dpx: LoadImage failed: %v", v.name, size, lerr))
 			continue
 		}
 		if v.which == iconSmall {
 			small = hicon
 		}
 		var out uintptr
-		ok, _, serr := procSendMessageTimeoutW.Call(hwnd, wmSetIcon, v.which, hicon, smtoAbortIfHung, 1000, uintptr(unsafe.Pointer(&out)))
-		if ok == 0 {
-			res = append(res, fmt.Sprintf("WM_SETICON %s: %v", v.name, serr))
-		} else {
-			res = append(res, fmt.Sprintf("WM_SETICON %s ok", v.name))
-		}
+		_, _, _ = procSendMessageTimeoutW.Call(hwnd, wmSetIcon, v.which, hicon, smtoAbortIfHung, 1000, uintptr(unsafe.Pointer(&out)))
 	}
 	if small != 0 && procSetConsoleIcon.Find() == nil {
-		if ok, _, err := procSetConsoleIcon.Call(small); ok == 0 {
-			res = append(res, fmt.Sprintf("SetConsoleIcon: %v", err))
-		} else {
-			res = append(res, "SetConsoleIcon ok")
-		}
+		_, _, _ = procSetConsoleIcon.Call(small)
 	}
-	return strings.Join(res, ", ")
 }
