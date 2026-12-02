@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -52,7 +51,7 @@ type instance struct {
 	restartDeadline time.Time
 
 	// pipeline
-	pipe          net.Conn
+	pipe          *pipeConn
 	pipeUp        bool
 	lastEvent     time.Time
 	tele          Telemetry
@@ -64,6 +63,11 @@ type instance struct {
 	// hello so its resolution does not depend on what its (possibly empty, fresh)
 	// profile config contains. Reset on every (re)spawn.
 	vidRestarted bool
+
+	// hang detection (see pipeConn): how often this client was found hung
+	hungCount      int
+	lastHungAt     time.Time
+	lastHungReason string
 
 	// audio monitor
 	audioMonUp    bool
@@ -132,20 +136,23 @@ func handleStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st.mu.Lock()
-	if st.etCmd != nil {
-		s := st.currentServer
-		st.mu.Unlock()
-		writeJSON(w, 409, map[string]string{"error": "already running", "server": s})
+	running := st.etCmd != nil
+	cur := st.currentServer
+	st.mu.Unlock()
+	if running {
+		writeJSON(w, 409, map[string]string{"error": "already running", "server": cur})
 		return
 	}
+	// deploy probes servers over the network: never under st.mu.
 	target, err := deploy(req.Servers, req.Password, req.OverlayURL)
 	if err != nil {
-		st.mu.Unlock()
 		writeJSON(w, 502, map[string]string{"error": err.Error()})
 		return
 	}
+	st.mu.Lock()
 	st.desired = true
 	st.mu.Unlock()
+	kickOBSStatus()
 
 	// pre-flight: is the right playback device the Windows default?
 	if cfg.WinExpectDefault != "" {
@@ -198,12 +205,12 @@ func handleSwitch(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	st.mu.Lock()
 	target, err := deploy(req.Servers, req.Password, req.OverlayURL)
 	if err == nil {
+		st.mu.Lock()
 		st.desired = true
+		st.mu.Unlock()
 	}
-	st.mu.Unlock()
 	if err != nil {
 		writeJSON(w, 502, map[string]string{"error": err.Error()})
 		return
@@ -239,15 +246,18 @@ func handleStop(w http.ResponseWriter, r *http.Request) {
 	if !auth(w, r) {
 		return
 	}
-	st.mu.Lock()
-	st.desired = false
 	if cfg.KillObsOnStop {
-		// platform_windows.go / platform_linux.go pick taskkill vs pkill
+		// platform_windows.go / platform_linux.go pick taskkill vs pkill.
+		// External command: never under st.mu.
 		_ = killProcessByName("obs64.exe")
 	}
+	deployMu.Lock() // no deploy may respawn ET while we take it down
+	st.mu.Lock()
+	st.desired = false
 	st.kill()
 	st.currentServer = ""
 	st.mu.Unlock()
+	deployMu.Unlock()
 
 	// abort any in-flight replay so it does not linger against a stopped broadcast
 	if rp != nil {
@@ -259,15 +269,40 @@ func handleStop(w http.ResponseWriter, r *http.Request) {
 		obs.Disconnect()
 		log.Println("stream stopped")
 	}
+	kickOBSStatus()
 	log.Println("stopped")
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-func handleStatus(w http.ResponseWriter, r *http.Request) {
-	if !auth(w, r) {
-		return
+// statusLockWait bounds how long /status waits for st.mu. Nothing may hold
+// st.mu across I/O any more, but /status must answer in well under 100 ms even
+// if something does: it then serves the last snapshot, flagged stale.
+const statusLockWait = 50 * time.Millisecond
+
+var statusCache struct {
+	sync.Mutex
+	resp map[string]any
+	at   time.Time
+}
+
+// liveStatus builds the instance part of /status from st (fresh=true) or, if
+// st.mu is not available within statusLockWait, from the last snapshot.
+func liveStatus() (map[string]any, bool) {
+	if !lockWithin(&st.mu, statusLockWait) {
+		statusCache.Lock()
+		resp := make(map[string]any, len(statusCache.resp)+2)
+		for k, v := range statusCache.resp {
+			resp[k] = v
+		}
+		at := statusCache.at
+		statusCache.Unlock()
+		resp["agent_version"] = version
+		resp["stale"] = true
+		if !at.IsZero() {
+			resp["stale_sec"] = int(time.Since(at).Seconds())
+		}
+		return resp, false
 	}
-	st.mu.Lock()
 	resp := map[string]any{
 		// an adopted ET has no child handle but is genuinely running.
 		"et_running":     st.etCmd != nil || st.adopted,
@@ -288,15 +323,48 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 			"default_device": st.winDefaultOut,
 			"device_ok":      cfg.WinExpectDefault == "" || winDeviceOK(st.winDefaultOut),
 		},
+		"pipe_hung_count": st.hungCount,
 	}
 	if st.etCmd != nil {
 		resp["uptime_sec"] = int(time.Since(st.startedAt).Seconds())
 	}
+	if !st.lastHungAt.IsZero() {
+		resp["last_hung"] = map[string]any{
+			"time":   st.lastHungAt.Format(time.RFC3339),
+			"reason": st.lastHungReason,
+		}
+	}
 	st.mu.Unlock()
+	statusCache.Lock()
+	statusCache.resp = resp
+	statusCache.at = time.Now()
+	statusCache.Unlock()
+	return resp, true
+}
 
-	obsUp, streaming := obsStreamStatus()
+// handleStatus never waits on the pipeline or OBS: instance state comes from a
+// lock-bounded snapshot, OBS state from the background poller (obs.go).
+func handleStatus(w http.ResponseWriter, r *http.Request) {
+	if !auth(w, r) {
+		return
+	}
+	live, _ := liveStatus()
+	resp := make(map[string]any, len(live)+6)
+	for k, v := range live {
+		resp[k] = v
+	}
+	obsUp, streaming, checked := cachedOBSStatus()
 	resp["obs_up"] = obsUp
 	resp["streaming"] = streaming
+	if !checked.IsZero() {
+		resp["obs_checked_sec"] = int(time.Since(checked).Seconds())
+	}
+	ages := hb.ages(time.Now())
+	lv := make(map[string]int, len(ages))
+	for k, a := range ages {
+		lv[k] = int(a.Seconds())
+	}
+	resp["liveness"] = lv
 	if lc := getLastCrash(); lc != nil {
 		resp["last_crash"] = map[string]any{
 			"time":          lc.Time.Format(time.RFC3339),
@@ -340,25 +408,66 @@ func handleLog(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"log": strings.Join(all, "\n")})
 }
 
-func handlePlayers(w http.ResponseWriter, r *http.Request) {
-	if !auth(w, r) {
-		return
-	}
-	players, ok := queryPlayers(2 * time.Second)
+// /players is served from a cache refreshed in the background: the handler
+// never waits on a pipeline round-trip or a getstatus probe.
+var plCache struct {
+	sync.Mutex
+	players    []pipePlayer
+	pings      map[string]int
+	server     string
+	at         time.Time
+	refreshing bool
+}
+
+const (
+	playersRefreshAfter = 2 * time.Second  // older than this -> refresh in the background
+	playersMaxAge       = 30 * time.Second // older than this -> report unavailable
+)
+
+func refreshPlayersCache() {
+	defer func() {
+		plCache.Lock()
+		plCache.refreshing = false
+		plCache.Unlock()
+	}()
+	players, ok := queryPlayers(pipeTimeout())
 	if !ok {
-		writeJSON(w, 503, map[string]any{"error": "client query unavailable", "players": []any{}})
-		return
+		return // keep the last good list; it ages out after playersMaxAge
 	}
-	// enrich with ping/bot info from getstatus (best effort)
 	st.mu.Lock()
 	server := st.currentServer
-	curSlot := st.curTargetSlot
 	st.mu.Unlock()
+	// enrich with ping/bot info from getstatus (best effort, UDP, bounded)
 	pings := map[string]int{}
 	if sp, alive := q3GetStatus(server); alive {
 		for _, p := range sp {
 			pings[strings.ToLower(cleanName(p.Name))] = p.Ping
 		}
+	}
+	plCache.Lock()
+	plCache.players, plCache.pings, plCache.server, plCache.at = players, pings, server, time.Now()
+	plCache.Unlock()
+}
+
+func handlePlayers(w http.ResponseWriter, r *http.Request) {
+	if !auth(w, r) {
+		return
+	}
+	plCache.Lock()
+	players, pings, server, at := plCache.players, plCache.pings, plCache.server, plCache.at
+	if time.Since(at) > playersRefreshAfter && !plCache.refreshing {
+		plCache.refreshing = true
+		goGuarded("players-refresh", refreshPlayersCache)
+	}
+	plCache.Unlock()
+	if at.IsZero() || time.Since(at) > playersMaxAge {
+		writeJSON(w, 503, map[string]any{"error": "client query unavailable", "players": []any{}})
+		return
+	}
+	curSlot := -1
+	if lockWithin(&st.mu, statusLockWait) {
+		curSlot = st.curTargetSlot
+		st.mu.Unlock()
 	}
 	out := make([]map[string]any, 0, len(players))
 	for _, p := range players {
@@ -379,7 +488,8 @@ func handlePlayers(w http.ResponseWriter, r *http.Request) {
 			"current":    p.Slot == curSlot,
 		})
 	}
-	writeJSON(w, 200, map[string]any{"players": out, "server": server})
+	writeJSON(w, 200, map[string]any{"players": out, "server": server,
+		"age_ms": time.Since(at).Milliseconds()})
 }
 
 func handleFollow(w http.ResponseWriter, r *http.Request) {
@@ -475,32 +585,41 @@ func main() {
 	goGuarded("audio-monitor", audioMonitor)
 	goGuarded("win-audio-monitor", winAudioMonitor)
 	goGuarded("crash-loop-monitor", crashLoopMonitor)
+	goGuarded("obs-status", obsStatusLoop) // /status serves OBS state from this cache
+	goGuarded("liveness", livenessMonitor) // core loop stalled > liveness_stall_sec -> dump + exit
 	startSysMonitor(cfg.DiskPath)
-	startGPUMonitor()                              // nvidia-smi sampler; silently inert without an NVIDIA card
-	setupReplay()                                  // second (replay) instance + goroutines; no-op unless enabled
-	goGuarded("auto-director", autoDirectorLoop)   // auto-replay director; inert unless auto_replay enabled
-	setupTwitch()                                  // title + markers; no-op unless twitch_enabled
-	http.HandleFunc("/start", handleStart)
-	http.HandleFunc("/switch", handleSwitch)
-	http.HandleFunc("/exec", handleExec)
-	http.HandleFunc("/stop", handleStop)
-	http.HandleFunc("/status", handleStatus)
-	http.HandleFunc("/events", handleEvents)
-	http.HandleFunc("/players", handlePlayers)
-	http.HandleFunc("/scene", handleScene)
-	http.HandleFunc("/follow", handleFollow)
-	http.HandleFunc("/log", handleLog)
-	http.HandleFunc("/system", handleSystem)
-	http.HandleFunc("/replay", handleReplay)
-	http.HandleFunc("/preview", handlePreview)
-	http.HandleFunc("/replay/segments", handleReplaySegments)
-	http.HandleFunc("/replay/stop", handleReplayStop)
-	http.HandleFunc("/replay/status", handleReplayStatus)
-	http.HandleFunc("/reload", handleReload)
-	http.HandleFunc("/restart", handleRestart)
-	http.HandleFunc("/director/config", handleDirectorConfig)
-	http.HandleFunc("/director/status", handleDirectorStatus)
-	http.HandleFunc("/twitch/status", handleTwitchStatus)
+	startGPUMonitor()                            // nvidia-smi sampler; silently inert without an NVIDIA card
+	setupReplay()                                // second (replay) instance + goroutines; no-op unless enabled
+	goGuarded("auto-director", autoDirectorLoop) // auto-replay director; inert unless auto_replay enabled
+	setupTwitch()                                // title + markers; no-op unless twitch_enabled
+	// Every route has a hard deadline: a stuck handler answers 503 instead of
+	// holding the client (overlay.php, the panel) forever. /start, /switch and
+	// /stop legitimately take long (ET launch, OBS start, server probes).
+	fast := time.Duration(cfg.HTTPHandlerTimeoutSec) * time.Second
+	route := func(path string, h http.HandlerFunc, d time.Duration) {
+		http.Handle(path, http.TimeoutHandler(h, d, `{"error":"handler timeout"}`))
+	}
+	route("/start", handleStart, slowHandlerTimeout)
+	route("/switch", handleSwitch, slowHandlerTimeout)
+	route("/exec", handleExec, fast)
+	route("/stop", handleStop, slowHandlerTimeout)
+	route("/status", handleStatus, fast)
+	route("/events", handleEvents, fast)
+	route("/players", handlePlayers, fast)
+	route("/scene", handleScene, fast)
+	route("/follow", handleFollow, fast)
+	route("/log", handleLog, fast)
+	route("/system", handleSystem, fast)
+	route("/replay", handleReplay, fast)
+	route("/preview", handlePreview, fast)
+	route("/replay/segments", handleReplaySegments, fast)
+	route("/replay/stop", handleReplayStop, fast)
+	route("/replay/status", handleReplayStatus, fast)
+	route("/reload", handleReload, fast)
+	route("/restart", handleRestart, fast)
+	route("/director/config", handleDirectorConfig, fast)
+	route("/director/status", handleDirectorStatus, fast)
+	route("/twitch/status", handleTwitchStatus, fast)
 	log.Println(startupBanner(cfg.Listen))
 	// serveWithRetry (not ListenAndServe) so a /restart handoff can rebind the
 	// port once the previous process releases it.

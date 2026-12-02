@@ -90,7 +90,13 @@ type Config struct {
 	WatchIntervalSec int    `json:"watch_interval_sec"` // 60
 	WatchFailLimit   int    `json:"watch_fail_limit"`   // 3
 	TeleTimeoutSec   int    `json:"tele_timeout_sec"`   // pipeline silence -> restart (30)
-	SkipEmpty        bool   `json:"skip_empty"`
+
+	// hang protection (never block on a wedged ET / OBS / HTTP client)
+	PipeTimeoutSec        int  `json:"pipe_timeout_sec"`         // per pipe write / query round-trip (5); a write timeout = ET hung -> kill + relaunch
+	PipeKeepAliveSec      int  `json:"pipe_keepalive_sec"`       // TCP keepalive on the pipe connections (15)
+	HTTPHandlerTimeoutSec int  `json:"http_handler_timeout_sec"` // max time a normal HTTP handler may take before a 503 (10)
+	LivenessStallSec      int  `json:"liveness_stall_sec"`       // a core loop silent this long -> goroutine dump + exit 3 (60)
+	SkipEmpty             bool `json:"skip_empty"`
 
 	LogFile string `json:"log_file"` // "" = console only, default "wolffiles-agent.log"
 
@@ -311,6 +317,10 @@ func applyDefaults(c *Config, warn bool) {
 	def(&c.WatchIntervalSec, 60)
 	def(&c.WatchFailLimit, 3)
 	def(&c.TeleTimeoutSec, 30)
+	def(&c.PipeTimeoutSec, 5)
+	def(&c.PipeKeepAliveSec, 15)
+	def(&c.HTTPHandlerTimeoutSec, 10)
+	def(&c.LivenessStallSec, 60)
 	if c.LogFile == "" {
 		c.LogFile = "wolffiles-agent.log"
 	}

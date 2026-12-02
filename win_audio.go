@@ -5,7 +5,6 @@ package main
 import (
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -74,8 +73,8 @@ func winDefaultPlayback() string {
 			return ""
 		}
 	}
-	out, err := exec.Command("powershell", "-NoProfile", "-NonInteractive",
-		"-ExecutionPolicy", "Bypass", "-File", p).Output()
+	out, err := runBounded(20*time.Second, "powershell", "-NoProfile", "-NonInteractive",
+		"-ExecutionPolicy", "Bypass", "-File", p)
 	if err != nil {
 		return ""
 	}

@@ -53,6 +53,8 @@ func configChanges(old, next Config) (changed, needsRestart []string) {
 	rst("replay_enabled", old.ReplayEnabled != next.ReplayEnabled)
 	rst("resolution", old.Resolution != next.Resolution) // only read at ET launch
 	rst("log_file", old.LogFile != next.LogFile)         // log sink set at startup
+	// HTTP routes are wrapped with their timeout once, at startup.
+	rst("http_handler_timeout_sec", old.HTTPHandlerTimeoutSec != next.HTTPHandlerTimeoutSec)
 	// Twitch client + goroutine are built at startup from these -> restart.
 	rst("twitch_enabled", old.TwitchEnabled != next.TwitchEnabled)
 	rst("twitch_client_id", old.TwitchClientID != next.TwitchClientID)
@@ -77,6 +79,9 @@ func configChanges(old, next Config) (changed, needsRestart []string) {
 	hot("watch_interval_sec", old.WatchIntervalSec != next.WatchIntervalSec)
 	hot("watch_fail_limit", old.WatchFailLimit != next.WatchFailLimit)
 	hot("tele_timeout_sec", old.TeleTimeoutSec != next.TeleTimeoutSec)
+	hot("pipe_timeout_sec", old.PipeTimeoutSec != next.PipeTimeoutSec)
+	hot("pipe_keepalive_sec", old.PipeKeepAliveSec != next.PipeKeepAliveSec)
+	hot("liveness_stall_sec", old.LivenessStallSec != next.LivenessStallSec)
 	hot("skip_empty", old.SkipEmpty != next.SkipEmpty)
 	hot("audio_input", old.AudioInput != next.AudioInput)
 	hot("audio_silence_sec", old.AudioSilenceSec != next.AudioSilenceSec)
@@ -141,6 +146,9 @@ func applyLiveConfig(n *Config) {
 	cfg.WatchIntervalSec = n.WatchIntervalSec
 	cfg.WatchFailLimit = n.WatchFailLimit
 	cfg.TeleTimeoutSec = n.TeleTimeoutSec
+	cfg.PipeTimeoutSec = n.PipeTimeoutSec
+	cfg.PipeKeepAliveSec = n.PipeKeepAliveSec
+	cfg.LivenessStallSec = n.LivenessStallSec
 	cfg.SkipEmpty = n.SkipEmpty
 	cfg.AudioInput = n.AudioInput
 	cfg.AudioSilenceSec = n.AudioSilenceSec

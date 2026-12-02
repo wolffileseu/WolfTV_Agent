@@ -7,7 +7,6 @@ package main
 // cores, is what limits how many streams this machine can push at once.
 
 import (
-	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,8 +16,8 @@ import (
 type GPUStats struct {
 	Present     bool    `json:"present"`
 	Name        string  `json:"name"`
-	Util        float64 `json:"util_percent"`     // graphics/compute load
-	EncoderUtil float64 `json:"encoder_percent"`  // NVENC load
+	Util        float64 `json:"util_percent"`    // graphics/compute load
+	EncoderUtil float64 `json:"encoder_percent"` // NVENC load
 	MemUsedMB   uint64  `json:"mem_used_mb"`
 	MemTotalMB  uint64  `json:"mem_total_mb"`
 	TempC       float64 `json:"temp_c"`
@@ -57,9 +56,9 @@ func (g *gpuMonitor) disabled() bool {
 }
 
 func (g *gpuMonitor) sample() {
-	out, err := exec.Command("nvidia-smi",
+	out, err := runBounded(10*time.Second, "nvidia-smi",
 		"--query-gpu="+gpuQuery,
-		"--format=csv,noheader,nounits").Output()
+		"--format=csv,noheader,nounits")
 	if err != nil {
 		g.mu.Lock()
 		g.off = true

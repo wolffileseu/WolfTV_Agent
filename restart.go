@@ -208,5 +208,24 @@ func serveWithRetry(addr string, h http.Handler) error {
 	if ln == nil {
 		return err
 	}
-	return http.Serve(ln, h)
+	return newHTTPServer(h).Serve(ln)
+}
+
+// slowHandlerTimeout bounds the long routes (/start, /switch, /stop); every
+// other route gets http_handler_timeout_sec. WriteTimeout sits above both so
+// the handler timeout, not a cut connection, is what a client sees.
+const slowHandlerTimeout = 3 * time.Minute
+
+// newHTTPServer: never let a slow or silent client hold a connection, and
+// never let a handler hold one forever (the stock http.Serve has no timeouts at
+// all -- during a hang the port accepted connections and never answered).
+func newHTTPServer(h http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      slowHandlerTimeout + 30*time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
+	}
 }

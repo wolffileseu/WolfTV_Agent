@@ -567,7 +567,11 @@ func twitchOnTelemetry(state, mapName, serverIP string) {
 /* -------------------------------- status --------------------------------- */
 
 func (t *twitchClient) status() map[string]any {
-	t.mu.Lock()
+	// t.mu is held across Helix HTTP calls (token refresh, title, marker); a
+	// status poll must not queue behind one of those.
+	if !lockWithin(&t.mu, statusLockWait) {
+		return map[string]any{"enabled": true, "busy": true}
+	}
 	defer t.mu.Unlock()
 	var lastMarker int64
 	if !t.lastMarkerAt.IsZero() {

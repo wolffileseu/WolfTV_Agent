@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/andreykaipov/goobs"
@@ -18,19 +19,16 @@ import (
  * longer than audio_silence_sec, /status reports audio.ok=false and a
  * warning is logged -- the panel shows it. */
 
+const audioStaleAfter = 30 * time.Second
+
 func audioMonitor() {
 	if cfg.AudioInput == "" {
 		log.Println("audio: monitor disabled (audio_input empty)")
 		return
 	}
 	for {
-		opts := []goobs.Option{
-			goobs.WithEventSubscriptions(subscriptions.All | subscriptions.InputVolumeMeters),
-		}
-		if cfg.ObsPassword != "" {
-			opts = append(opts, goobs.WithPassword(cfg.ObsPassword))
-		}
-		c, err := goobs.New(cfg.ObsAddr, opts...)
+		c, err := goobs.New(cfg.ObsAddr, obsOptions(
+			goobs.WithEventSubscriptions(subscriptions.All|subscriptions.InputVolumeMeters))...)
 		if err != nil {
 			time.Sleep(5 * time.Second)
 			continue
@@ -64,8 +62,33 @@ func audioMonitor() {
 			}
 		}
 
+		// InputVolumeMeters arrive ~20x per second. If nothing at all arrives
+		// for audioStaleAfter the websocket is half-open (OBS hung): gorilla
+		// has no read deadline, so Listen would block forever. Drop the
+		// connection to make it return and reconnect.
+		var lastEv atomic.Int64
+		lastEv.Store(time.Now().UnixNano())
+		stopStale := make(chan struct{})
+		goGuarded("audio-stale", func() {
+			t := time.NewTicker(5 * time.Second)
+			defer t.Stop()
+			for {
+				select {
+				case <-stopStale:
+					return
+				case <-t.C:
+					if time.Since(time.Unix(0, lastEv.Load())) > audioStaleAfter {
+						log.Printf("audio: no OBS events for %v -- dropping the connection", audioStaleAfter)
+						_ = c.Disconnect()
+						return
+					}
+				}
+			}
+		})
+
 		wasSilent := false
 		c.Listen(func(event any) {
+			lastEv.Store(time.Now().UnixNano())
 			e, ok := event.(*events.InputVolumeMeters)
 			if !ok {
 				return
@@ -124,6 +147,7 @@ func audioMonitor() {
 		})
 
 		// Listen returns when the connection dies
+		close(stopStale)
 		st.mu.Lock()
 		st.audioMonUp = false
 		st.mu.Unlock()

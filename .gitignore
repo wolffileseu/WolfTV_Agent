@@ -16,6 +16,7 @@ live-state.json
 live-state.json.tmp
 crash.txt
 crash-*.log
+hang-*.log
 crashes.log
 
 # editor / os

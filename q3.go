@@ -89,10 +89,19 @@ func serverAlive(addr string) (int, bool) {
 	return 0, false
 }
 
+// pickServerBudget bounds how long one deploy may spend probing the pool, so a
+// long list of dead servers cannot stall a deploy (or the watchdog) for minutes.
+var pickServerBudget = 20 * time.Second
+
 // pickServer: first reachable (and non-empty, if skip_empty) server.
 func pickServer(servers []string) string {
 	var fallback string
-	for _, s := range servers {
+	deadline := time.Now().Add(pickServerBudget)
+	for i, s := range servers {
+		if i > 0 && time.Now().After(deadline) {
+			log.Printf("check: probe budget %v used up, %d server(s) unchecked", pickServerBudget, len(servers)-i)
+			break
+		}
 		count, alive := serverAlive(s)
 		if !alive {
 			log.Println("check:", s, "-> unreachable")

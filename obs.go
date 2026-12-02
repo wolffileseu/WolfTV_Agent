@@ -3,19 +3,44 @@ package main
 import (
 	"errors"
 	"log"
+	"net"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/andreykaipov/goobs"
 	"github.com/andreykaipov/goobs/api/requests/inputs"
+	"github.com/gorilla/websocket"
 )
 
-func obsClient() (*goobs.Client, error) {
-	if cfg.ObsPassword != "" {
-		return goobs.New(cfg.ObsAddr, goobs.WithPassword(cfg.ObsPassword))
+// OBS websocket bounds. goobs' defaults (gorilla DefaultDialer: no dial
+// timeout, 45 s handshake; 10 s per request) let one wedged OBS hold a caller
+// for about a minute per call.
+const (
+	obsDialTimeout      = 3 * time.Second
+	obsHandshakeTimeout = 5 * time.Second
+	obsResponseTimeout  = 5 * time.Second
+)
+
+// obsOptions are the bounded connection options every OBS client uses.
+func obsOptions(extra ...goobs.Option) []goobs.Option {
+	nd := &net.Dialer{Timeout: obsDialTimeout, KeepAlive: 15 * time.Second}
+	opts := []goobs.Option{
+		goobs.WithDialer(&websocket.Dialer{
+			NetDialContext:   nd.DialContext,
+			HandshakeTimeout: obsHandshakeTimeout,
+		}),
+		goobs.WithResponseTimeoutDuration(obsResponseTimeout),
 	}
-	return goobs.New(cfg.ObsAddr)
+	if cfg.ObsPassword != "" {
+		opts = append(opts, goobs.WithPassword(cfg.ObsPassword))
+	}
+	return append(opts, extra...)
+}
+
+func obsClient() (*goobs.Client, error) {
+	return goobs.New(cfg.ObsAddr, obsOptions()...)
 }
 
 func ensureOBS() (*goobs.Client, error) {
@@ -72,4 +97,43 @@ func obsStreamStatus() (obsUp, streaming bool) {
 		return true, false
 	}
 	return true, s.OutputActive
+}
+
+// OBS status for /status comes from this poller, so the handler never opens a
+// websocket itself (it used to: one fresh OBS connection per /status call).
+var obsStatus struct {
+	sync.Mutex
+	up, streaming bool
+	at            time.Time
+}
+
+var obsStatusKickCh = make(chan struct{}, 1)
+
+// kickOBSStatus asks the poller for an immediate refresh (after /start, /stop).
+func kickOBSStatus() {
+	select {
+	case obsStatusKickCh <- struct{}{}:
+	default:
+	}
+}
+
+const obsStatusEvery = 5 * time.Second
+
+func obsStatusLoop() {
+	for {
+		up, streaming := obsStreamStatus()
+		obsStatus.Lock()
+		obsStatus.up, obsStatus.streaming, obsStatus.at = up, streaming, time.Now()
+		obsStatus.Unlock()
+		select {
+		case <-obsStatusKickCh:
+		case <-time.After(obsStatusEvery):
+		}
+	}
+}
+
+func cachedOBSStatus() (up, streaming bool, at time.Time) {
+	obsStatus.Lock()
+	defer obsStatus.Unlock()
+	return obsStatus.up, obsStatus.streaming, obsStatus.at
 }

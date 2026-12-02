@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -58,41 +59,138 @@ func startET(server, password string) error {
 
 /* kill: graceful first (pipeline "quit", up to 5s), hard kill as fallback.
  * Avoids ET:Legacy's "crashed last time" dialog which would block the next
- * automated start. Caller must hold in.mu; the lock is briefly released while
- * waiting for the clean exit.
+ * automated start. Caller must hold in.mu; the lock is released while waiting
+ * for the clean exit and around the external kill command, so a slow exit or a
+ * wedged taskkill never pins in.mu.
  *
  * MULTI-INSTANCE SAFETY: the kill is by PID only. The old name-based
  * `taskkill /IM <exe>` sweep would kill BOTH ET processes (live and replay
- * share the executable name), so it is used only in single-instance mode. */
+ * share the executable name), so it is used only in single-instance mode --
+ * and for an ADOPTED live ET, which has no PID: there the sweep spares the
+ * replay instance's PID. (It used to be a silent no-op with replay enabled, so
+ * the relaunch spawned a second ET next to the hung one still holding the
+ * pipe port.) */
 func (in *instance) kill() {
-	if in.etCmd != nil {
-		done := in.etDone
-		if in.pipeUp && in.pipeExecLocked("quit") {
-			log.Printf("et[%s]: sent quit, waiting for clean exit", in.name)
-			if done != nil {
-				in.mu.Unlock()
-				select {
-				case <-done:
-					log.Printf("et[%s]: exited cleanly", in.name)
-				case <-time.After(5 * time.Second):
-					log.Printf("et[%s]: quit timeout -> hard kill", in.name)
-				}
-				in.mu.Lock()
-			}
-		}
+	if (in.etCmd != nil || in.adopted) && in.pipeUp && in.pipeExecLocked("quit") {
+		log.Printf("et[%s]: sent quit, waiting for clean exit", in.name)
+		in.waitExitLocked(5 * time.Second)
 	}
 	if in.etCmd != nil && in.etCmd.Process != nil {
 		_ = in.etCmd.Process.Kill()
 		in.etCmd = nil
 	}
-	if !cfg.ReplayEnabled {
+	switch {
+	case in.adopted:
+		in.adopted = false
+		in.mu.Unlock()
+		killAdoptedLiveET()
+		in.mu.Lock()
+	case !cfg.ReplayEnabled:
+		in.mu.Unlock()
 		_ = killProcessByName(cfg.EtExeName)
+		in.mu.Lock()
 	}
 }
 
+// waitExitLocked waits (in.mu released) up to d for the process to exit after
+// a quit: via its wait channel when we spawned it, via the pipe dropping when
+// it was adopted. Caller holds in.mu; it is held again on return.
+func (in *instance) waitExitLocked(d time.Duration) {
+	done := in.etDone
+	spawned := in.etCmd != nil
+	in.mu.Unlock()
+	defer in.mu.Lock()
+	if spawned && done != nil {
+		select {
+		case <-done:
+			log.Printf("et[%s]: exited cleanly", in.name)
+		case <-time.After(d):
+			log.Printf("et[%s]: quit timeout -> hard kill", in.name)
+		}
+		return
+	}
+	for deadline := time.Now().Add(d); time.Now().Before(deadline); {
+		time.Sleep(200 * time.Millisecond)
+		in.mu.Lock()
+		up := in.pipeUp
+		in.mu.Unlock()
+		if !up {
+			log.Printf("et[%s]: exited cleanly", in.name)
+			return
+		}
+	}
+	log.Printf("et[%s]: quit timeout -> hard kill", in.name)
+}
+
+// killAdoptedLiveET kills the adopted live ET by image name, sparing the
+// replay instance's PID. The caller must not hold st.mu or rp.mu (rp.mu is
+// taken briefly here to read the PID).
+func killAdoptedLiveET() {
+	keep := 0
+	if rp != nil {
+		rp.mu.Lock()
+		if rp.etCmd != nil && rp.etCmd.Process != nil {
+			keep = rp.etCmd.Process.Pid
+		}
+		rp.mu.Unlock()
+	}
+	if err := killProcessByNameExcept(cfg.EtExeName, keep); err != nil {
+		log.Println("et[live]: kill adopted ET by name:", err)
+	}
+}
+
+// killHung hard-kills an ET whose client stopped servicing its pipe (no quit:
+// it would never be read), then waits briefly for its pipe port to close so a
+// relaunch does not race the dying process for the port. Holds deployMu so a
+// deploy cannot spawn in the middle. Never called with in.mu held.
+func (in *instance) killHung() {
+	deployMu.Lock()
+	defer deployMu.Unlock()
+	in.mu.Lock()
+	cmd := in.etCmd
+	adopted := in.adopted
+	in.etCmd = nil
+	in.adopted = false
+	if in != st {
+		in.fsGame = "" // replay: next replay cold-starts with its demo's mod
+	}
+	in.mu.Unlock()
+	switch {
+	case cmd != nil && cmd.Process != nil:
+		if err := cmd.Process.Kill(); err != nil {
+			log.Printf("et[%s]: kill pid %d: %v", in.name, cmd.Process.Pid, err)
+		} else {
+			log.Printf("et[%s]: killed hung pid %d", in.name, cmd.Process.Pid)
+		}
+	case adopted:
+		killAdoptedLiveET()
+	default:
+		return // nothing we own is running
+	}
+	for deadline := time.Now().Add(hungPortWait); time.Now().Before(deadline); {
+		if !pipeReachable(in.pipeAddr) {
+			return
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	log.Printf("et[%s]: pipe %s still accepting after the kill (zombie in the OS?) -- relaunching anyway",
+		in.name, in.pipeAddr)
+}
+
+// hungPortWait is how long killHung waits for a killed ET's pipe port to close.
+var hungPortWait = 10 * time.Second
+
+// deployMu serialises deploys and hung-kills, so two of them (an HTTP /switch
+// and the watchdog) can never double-spawn. It is never taken while holding
+// st.mu, and nothing holds it for longer than one bounded deploy.
+var deployMu sync.Mutex
+
+var errDeployBusy = errStr("another deploy is in progress")
+
 /* deploy: switch to the best server from the list.
  * Uses the pipeline (connect command, no restart) when available,
- * falls back to kill+start. Caller must hold st.mu.
+ * falls back to kill+start. Caller must NOT hold st.mu: the server probe is
+ * network I/O and runs with no lock held.
  *
  * PK3 cleanup opt-in (rotate_pk3_clear) forces the kill+start path even when
  * pipeline connect would otherwise work: the cleanup requires no file in the
@@ -100,16 +198,33 @@ func (in *instance) kill() {
  * fully shut down before it runs. Sequence: kill both instances -> sweep ->
  * launch on the new server (ET re-downloads what it needs). */
 func deploy(servers []string, password, overlayURL string) (string, error) {
-	target := pickServer(servers)
+	deployMu.Lock()
+	defer deployMu.Unlock()
+	return deployHeld(servers, password, overlayURL)
+}
+
+// tryDeploy is deploy for the watchdog: if another deploy is already running
+// it returns errDeployBusy at once instead of waiting behind it.
+func tryDeploy(servers []string, password, overlayURL string) (string, error) {
+	if !deployMu.TryLock() {
+		return "", errDeployBusy
+	}
+	defer deployMu.Unlock()
+	return deployHeld(servers, password, overlayURL)
+}
+
+func deployHeld(servers []string, password, overlayURL string) (string, error) {
+	target := pickServer(servers) // UDP probes: no lock held
 	if target == "" {
 		return "", errStr("no server from list reachable")
 	}
+
+	st.mu.Lock()
 	st.servers = servers
 	st.password = password
 	if overlayURL != "" {
 		st.overlayURL = overlayURL
 	}
-
 	// Rotation cleanup is only meaningful when we are actually switching from a
 	// running ET (i.e. this IS a rotation, not a cold /start). If ET is not
 	// running the pipeline-connect branch below is inert anyway and the normal
@@ -129,14 +244,17 @@ func deploy(servers []string, password, overlayURL string) (string, error) {
 			resetDirectorLocked()
 			persistLiveStateLocked() // an adopting agent must be able to relaunch this
 			overlay := st.overlayURL // capture under lock, then hand to goroutine
+			st.mu.Unlock()
 			goGuarded("overlay-set", func() { setOverlayURL(overlay) })
 			return target, nil
 		}
 	}
+	st.mu.Unlock()
 
 	// Rotation with PK3 cleanup: stop the replay instance too so it does not
 	// hold a demo file open under the shared homepath while we delete. Kills
 	// are PID-only under multi-instance mode (see kill()), so this is safe.
+	// replay.stop() may talk to OBS -- outside st.mu.
 	if rotating && rp != nil {
 		replay.stop() // abort any in-flight replay (no-op if idle)
 		rp.mu.Lock()
@@ -144,18 +262,23 @@ func deploy(servers []string, password, overlayURL string) (string, error) {
 		rp.fsGame = ""
 		rp.mu.Unlock()
 	}
+	st.mu.Lock()
 	st.kill()
+	st.mu.Unlock()
 	time.Sleep(1 * time.Second)
 	if rotating {
 		// ET is now fully closed on both instances -> safe to delete.
 		rotationPK3Cleanup()
 	}
+
+	st.mu.Lock()
+	defer st.mu.Unlock()
 	log.Println("deploy: (re)starting ET ->", target)
 	if err := startET(target, password); err != nil {
 		return "", err
 	}
 	persistLiveStateLocked()
-	overlay := st.overlayURL // caller holds st.mu; capture before spawning
+	overlay := st.overlayURL
 	goGuarded("overlay-set", func() { setOverlayURL(overlay) })
 	return target, nil
 }
@@ -182,6 +305,7 @@ func scheduleNextLocked() {
 // directorLoop drives spectating via the pipeline. 1s tick.
 func directorLoop() {
 	for {
+		hb.beat("director")
 		time.Sleep(1 * time.Second)
 		st.mu.Lock()
 		if !st.desired || !st.pipeUp || st.etCmd == nil {
@@ -261,7 +385,7 @@ func directorLoop() {
 		heat := feed.heatBySlot(time.Now().UnixMilli(), dc.HeatWindowSec, dc.HeatHalfLifeSec)
 
 		// preferred: exact player/team info straight from the client
-		if players, qok := queryPlayers(2 * time.Second); qok {
+		if players, qok := queryPlayers(pipeTimeout()); qok {
 			slot, raw, name, ping, found := pickFromQuery(players, cfg.WatchName, curSlot, server, heat)
 			st.mu.Lock()
 			if found {
@@ -359,135 +483,166 @@ func liveEtAlive(etCmdPresent, adopted, pipeUp bool, sinceLastEvent, deadAfter t
 	return false
 }
 
+// wdKick wakes the watchdog immediately (e.g. right after a hung ET was
+// killed) instead of waiting for the next watch_interval_sec.
+var wdKick = make(chan struct{}, 1)
+
+func kickWatchdog() {
+	select {
+	case wdKick <- struct{}{}:
+	default:
+	}
+}
+
+// wdTick is how often the watchdog wakes to beat its heartbeat; the checks
+// themselves still run every watch_interval_sec (or on a kick).
+const wdTick = 5 * time.Second
+
 func watchdog() {
+	next := time.Now().Add(time.Duration(cfg.WatchIntervalSec) * time.Second)
 	for {
-		time.Sleep(time.Duration(cfg.WatchIntervalSec) * time.Second)
-		st.mu.Lock()
-		if !st.desired {
-			st.mu.Unlock()
-			continue
+		hb.beat("watchdog")
+		select {
+		case <-wdKick:
+		case <-time.After(wdTick):
+			if time.Now().Before(next) {
+				continue
+			}
 		}
-		// 1) liveness. A spawned instance is dead when its handle is gone; an
-		// adopted one when its pipe has been down past the transient window.
-		// Whichever it is, a dead live ET is ALWAYS acted on -- never left
-		// silently unwatched (the overnight-outage bug).
-		etAlive := liveEtAlive(st.etCmd != nil, st.adopted, st.pipeUp,
-			time.Since(st.lastEvent), time.Duration(cfg.TeleTimeoutSec)*time.Second)
-		withinGrace := !st.restartDeadline.IsZero() && time.Now().Before(st.restartDeadline)
-		serverKnown := len(st.servers) > 0
-		adopted := st.adopted
+		next = time.Now().Add(time.Duration(cfg.WatchIntervalSec) * time.Second)
+		watchdogCycle()
+	}
+}
 
-		switch watchdogAction(etAlive, serverKnown, withinGrace) {
-		case wdErrorLog:
-			st.mu.Unlock()
-			// dead, adopted, and we lack a server pool to relaunch (no/empty
-			// live-state.json). Loud, every cycle -- silence was the failure.
-			log.Println("watchdog: adopted instance down and cannot relaunch -- " +
-				"no server pool recovered (live-state.json missing or empty); " +
-				"issue /start from the panel to restore the broadcast")
-			continue
-		case wdRelaunch:
-			st.mu.Unlock()
-			// double-spawn guard: for an adopted instance, confirm ET is really
-			// gone (a slow pipe reattach could otherwise trigger a second ET).
-			if adopted && pipeReachable(cfg.PipeAddr) {
-				log.Println("watchdog: adopted ET still answering its pipe -- not relaunching (pipe reattaching)")
-				continue
-			}
-			log.Println("watchdog: et dead -> relaunch")
-			st.mu.Lock()
-			if _, err := deploy(st.servers, st.password, ""); err != nil {
-				log.Println("watchdog: relaunch failed:", err)
-			}
-			st.mu.Unlock()
-			continue
-		case wdLeave:
-			if !etAlive {
-				// dead but within the brief restart-handoff grace: wait for the
-				// pipe to reattach, do not run the alive-instance checks yet.
-				st.mu.Unlock()
-				continue
-			}
-			// alive -> fall through to the frozen/disconnected/reachability checks.
-		}
-		// 2) pipeline silent too long (client frozen)
-		if cfg.PipeAddr != "" && st.pipeUp &&
-			time.Since(st.lastEvent) > time.Duration(cfg.TeleTimeoutSec)*time.Second {
-			log.Println("watchdog: pipeline silent -> restart et")
-			st.kill()
-			if _, err := deploy(st.servers, st.password, ""); err != nil {
-				log.Println("watchdog: restart failed:", err)
-			}
-			st.mu.Unlock()
-			continue
-		}
-		// 3) telemetry says disconnected and it persisted (client reconnects
-		//    on its own during a pipeline server switch -- give it 20s)
-		if st.pipeUp && st.tele.State == "disconnected" &&
-			!st.discSince.IsZero() && time.Since(st.discSince) > 20*time.Second {
-			log.Println("watchdog: client disconnected -> redeploy")
-			if _, err := deploy(st.servers, st.password, ""); err != nil {
-				log.Println("watchdog: redeploy failed:", err)
-			}
-			st.mu.Unlock()
-			continue
-		}
-		server := st.currentServer
-		pipeUp := st.pipeUp
+// wdRedeploy runs a (non-waiting) deploy for the watchdog; caller holds no lock.
+func wdRedeploy(what string) {
+	st.mu.Lock()
+	servers, password := st.servers, st.password
+	st.mu.Unlock()
+	if _, err := tryDeploy(servers, password, ""); err != nil {
+		log.Printf("watchdog: %s failed: %v", what, err)
+	}
+}
+
+// watchdogCycle is one watchdog pass. st.mu is only held to read/decide; every
+// kill, deploy and network probe runs with no lock held.
+func watchdogCycle() {
+	st.mu.Lock()
+	if !st.desired {
 		st.mu.Unlock()
+		return
+	}
+	// 1) liveness. A spawned instance is dead when its handle is gone; an
+	// adopted one when its pipe has been down past the transient window.
+	// Whichever it is, a dead live ET is ALWAYS acted on -- never left
+	// silently unwatched (the overnight-outage bug).
+	etAlive := liveEtAlive(st.etCmd != nil, st.adopted, st.pipeUp,
+		time.Since(st.lastEvent), time.Duration(cfg.TeleTimeoutSec)*time.Second)
+	withinGrace := !st.restartDeadline.IsZero() && time.Now().Before(st.restartDeadline)
+	serverKnown := len(st.servers) > 0
+	adopted := st.adopted
 
-		// Can't run the reachability check without knowing the server (a
-		// just-adopted instance may not have learned it from telemetry yet).
-		// Skip rather than misread "" as unreachable and needlessly redeploy.
-		if server == "" {
-			continue
+	switch watchdogAction(etAlive, serverKnown, withinGrace) {
+	case wdErrorLog:
+		st.mu.Unlock()
+		// dead, adopted, and we lack a server pool to relaunch (no/empty
+		// live-state.json). Loud, every cycle -- silence was the failure.
+		log.Println("watchdog: adopted instance down and cannot relaunch -- " +
+			"no server pool recovered (live-state.json missing or empty); " +
+			"issue /start from the panel to restore the broadcast")
+		return
+	case wdRelaunch:
+		st.mu.Unlock()
+		// double-spawn guard: for an adopted instance, confirm ET is really
+		// gone (a slow pipe reattach could otherwise trigger a second ET).
+		if adopted && pipeReachable(cfg.PipeAddr) {
+			log.Println("watchdog: adopted ET still answering its pipe -- not relaunching (pipe reattaching)")
+			return
 		}
+		log.Println("watchdog: et dead -> relaunch")
+		wdRedeploy("relaunch")
+		return
+	case wdLeave:
+		if !etAlive {
+			// dead but within the brief restart-handoff grace: wait for the
+			// pipe to reattach, do not run the alive-instance checks yet.
+			st.mu.Unlock()
+			return
+		}
+		// alive -> fall through to the frozen/disconnected/reachability checks.
+	}
+	// 2) pipeline silent too long (client frozen). The pipe reader normally
+	// catches this first (see readPipe); this is the backstop.
+	if cfg.PipeAddr != "" && st.pipeUp &&
+		time.Since(st.lastEvent) > time.Duration(cfg.TeleTimeoutSec)*time.Second {
+		st.mu.Unlock()
+		log.Println("watchdog: pipeline silent -> restart et")
+		st.killHung()
+		wdRedeploy("restart")
+		return
+	}
+	// 3) telemetry says disconnected and it persisted (client reconnects
+	//    on its own during a pipeline server switch -- give it 20s)
+	if st.pipeUp && st.tele.State == "disconnected" &&
+		!st.discSince.IsZero() && time.Since(st.discSince) > 20*time.Second {
+		st.mu.Unlock()
+		log.Println("watchdog: client disconnected -> redeploy")
+		wdRedeploy("redeploy")
+		return
+	}
+	server := st.currentServer
+	pipeUp := st.pipeUp
+	st.mu.Unlock()
 
-		// 4+5) ONE status query (with retries against flood protection) used
-		// for both the reachability check and the no-pipeline name check.
-		var players []q3Player
-		alive := false
-		for attempt := 0; attempt < 3; attempt++ {
-			if attempt > 0 {
-				time.Sleep(1500 * time.Millisecond)
-			}
-			if p, ok := q3GetStatus(server); ok {
-				players, alive = p, true
+	// Can't run the reachability check without knowing the server (a
+	// just-adopted instance may not have learned it from telemetry yet).
+	// Skip rather than misread "" as unreachable and needlessly redeploy.
+	if server == "" {
+		return
+	}
+
+	// 4+5) ONE status query (with retries against flood protection) used
+	// for both the reachability check and the no-pipeline name check.
+	var players []q3Player
+	alive := false
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			time.Sleep(1500 * time.Millisecond)
+		}
+		if p, ok := q3GetStatus(server); ok {
+			players, alive = p, true
+			break
+		}
+	}
+	if !alive {
+		log.Println("watchdog: server unreachable -> switching")
+		wdRedeploy("switch")
+		return
+	}
+	// legacy fallback without pipeline: our name in THIS player list?
+	if !pipeUp && cfg.WatchName != "" {
+		found := false
+		want := strings.ToLower(cleanName(cfg.WatchName))
+		for _, p := range players {
+			if strings.Contains(strings.ToLower(cleanName(p.Name)), want) {
+				found = true
 				break
 			}
 		}
-		if !alive {
-			log.Println("watchdog: server unreachable -> switching")
-			st.mu.Lock()
-			if _, err := deploy(st.servers, st.password, ""); err != nil {
-				log.Println("watchdog: switch failed:", err)
+		st.mu.Lock()
+		redeploy := false
+		if found {
+			st.nameFails = 0
+		} else {
+			st.nameFails++
+			if st.nameFails >= cfg.WatchFailLimit && time.Since(st.startedAt) > 2*time.Minute {
+				log.Printf("watchdog: %q missing %dx -> reconnect", cfg.WatchName, st.nameFails)
+				redeploy = true
 			}
-			st.mu.Unlock()
-			continue
 		}
-		// legacy fallback without pipeline: our name in THIS player list?
-		if !pipeUp && cfg.WatchName != "" {
-			found := false
-			want := strings.ToLower(cleanName(cfg.WatchName))
-			for _, p := range players {
-				if strings.Contains(strings.ToLower(cleanName(p.Name)), want) {
-					found = true
-					break
-				}
-			}
-			st.mu.Lock()
-			if found {
-				st.nameFails = 0
-			} else {
-				st.nameFails++
-				if st.nameFails >= cfg.WatchFailLimit && time.Since(st.startedAt) > 2*time.Minute {
-					log.Printf("watchdog: %q missing %dx -> reconnect", cfg.WatchName, st.nameFails)
-					if _, err := deploy(st.servers, st.password, ""); err != nil {
-						log.Println("watchdog: reconnect failed:", err)
-					}
-				}
-			}
-			st.mu.Unlock()
+		st.mu.Unlock()
+		if redeploy {
+			wdRedeploy("reconnect")
 		}
 	}
 }

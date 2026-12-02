@@ -37,6 +37,12 @@
 
   "disk_path": "",
 
+  "_comment_hang_protection": "The agent must never hang on a wedged ET, OBS or HTTP client. pipe_timeout_sec: deadline for every pipe write and query round-trip; a write that cannot complete in time means the ET client stopped servicing its socket -> it is marked hung, killed and relaunched by the watchdog (tele_timeout_sec of total silence on the pipe does the same). pipe_keepalive_sec: TCP keepalive on the pipe connections. http_handler_timeout_sec: a normal HTTP route answers 503 after this instead of holding the client (/start, /switch, /stop get 3 min); needs a restart. liveness_stall_sec: if the director, a pipeline loop or the watchdog stops ticking for this long, the agent writes hang-<time>.log (all goroutine stacks) next to the executable and exits with code 3 so the supervisor (Task Scheduler RestartOnFailure) restarts it.",
+  "pipe_timeout_sec": 5,
+  "pipe_keepalive_sec": 15,
+  "http_handler_timeout_sec": 10,
+  "liveness_stall_sec": 60,
+
   "dir_min_sec": 120,
   "dir_max_sec": 300,
 
