@@ -122,7 +122,9 @@ the agent; each typed line is logged as `console: > …`.
 
 The **window title** always shows the current state, e.g.
 `WolfTV Agent v1.1.0 | LIVE | oasis @ 1.2.3.4:27960 | streaming` — also handy
-in the taskbar. On Windows the `.exe` carries the WolfTV icon. Text can still be
+in the taskbar. On Windows the `.exe` carries the WolfTV icon, and the agent
+puts it on its console window too (otherwise a window started through
+`cmd.exe` shows the cmd icon; Windows Terminal draws its own tab icons). Text can still be
 copied via *Alt+Space → Edit → Mark* (QuickEdit is off, see
 [Hang protection](#hang-protection)). On Linux the commands work when the agent
 runs in a terminal; as a service without a terminal they are simply off. If

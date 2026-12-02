@@ -644,7 +644,8 @@ func main() {
 	route("/director/status", handleDirectorStatus, fast)
 	route("/twitch/status", handleTwitchStatus, fast)
 	log.Println(startupBanner(cfg.Listen))
-	goGuarded("console-title", titleLoop) // live status in the window title
+	goGuarded("console-title", titleLoop)     // live status in the window title
+	goGuarded("console-icon", setConsoleIcon) // WolfTV icon on the console window (Windows)
 	if consoleInteractive() {
 		log.Println("console: type 'help' and press Enter for commands (Up/Down = history)")
 		startConsoleInput()

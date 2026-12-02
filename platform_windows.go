@@ -149,3 +149,45 @@ func (c *winRawConsole) NextRune() (rune, error) {
 
 func (c *winRawConsole) Restore() { _ = setConsoleMode(c.h, c.orig) }
 func (c *winRawConsole) Reapply() { _ = setConsoleMode(c.h, c.raw) }
+
+var (
+	user32                  = syscall.NewLazyDLL("user32.dll")
+	procGetConsoleWindow    = syscall.NewLazyDLL("kernel32.dll").NewProc("GetConsoleWindow")
+	procGetModuleHandleW    = syscall.NewLazyDLL("kernel32.dll").NewProc("GetModuleHandleW")
+	procLoadImageW          = user32.NewProc("LoadImageW")
+	procGetSystemMetrics    = user32.NewProc("GetSystemMetrics")
+	procSendMessageTimeoutW = user32.NewProc("SendMessageTimeoutW")
+)
+
+// setConsoleIcon puts the WolfTV icon (resource 1 of this exe, see winicon.go)
+// on the console window. Needed because a console window shows the icon of
+// whoever created the console -- cmd.exe when Task Scheduler starts the agent
+// through it. SendMessageTimeout with ABORTIFHUNG, so a hung console host can
+// never block startup. No effect in Windows Terminal (it draws its own tab
+// icons) -- the exe icon in Explorer is unaffected either way.
+func setConsoleIcon() {
+	hwnd, _, _ := procGetConsoleWindow.Call()
+	if hwnd == 0 {
+		return
+	}
+	hmod, _, _ := procGetModuleHandleW.Call(0)
+	const (
+		imageIcon       = 1
+		lrShared        = 0x8000
+		smCxIcon        = 11
+		smCxSmIcon      = 49
+		wmSetIcon       = 0x0080
+		iconSmall       = 0
+		iconBig         = 1
+		smtoAbortIfHung = 0x0002
+	)
+	for _, v := range []struct{ which, metric uintptr }{{iconBig, smCxIcon}, {iconSmall, smCxSmIcon}} {
+		size, _, _ := procGetSystemMetrics.Call(v.metric)
+		hicon, _, _ := procLoadImageW.Call(hmod, 1 /* MAKEINTRESOURCE(1) */, imageIcon, size, size, lrShared)
+		if hicon == 0 {
+			continue
+		}
+		var res uintptr
+		_, _, _ = procSendMessageTimeoutW.Call(hwnd, wmSetIcon, v.which, hicon, smtoAbortIfHung, 1000, uintptr(unsafe.Pointer(&res)))
+	}
+}
