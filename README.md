@@ -1,10 +1,16 @@
-# WolfTV Agent
+<p align="center">
+  <img src="docs/assets/wolftv-logo.png" alt="WolfTV — Powered by Wolffiles.eu" width="520">
+</p>
 
-[![Release](https://img.shields.io/github/v/release/wolffileseu/WolfTV_Agent?sort=semver)](https://github.com/wolffileseu/WolfTV_Agent/releases/latest)
-[![Build](https://github.com/wolffileseu/WolfTV_Agent/actions/workflows/release.yml/badge.svg)](https://github.com/wolffileseu/WolfTV_Agent/actions/workflows/release.yml)
-![Go](https://img.shields.io/badge/go-1.23-00ADD8?logo=go&logoColor=white)
-![Platforms](https://img.shields.io/badge/platform-windows%20%7C%20linux-lightgrey)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+<h1 align="center">WolfTV Agent</h1>
+
+<p align="center">
+  <a href="https://github.com/wolffileseu/WolfTV_Agent/releases/latest"><img src="https://img.shields.io/github/v/release/wolffileseu/WolfTV_Agent?sort=semver" alt="Release"></a>
+  <a href="https://github.com/wolffileseu/WolfTV_Agent/actions/workflows/release.yml"><img src="https://github.com/wolffileseu/WolfTV_Agent/actions/workflows/release.yml/badge.svg" alt="Build"></a>
+  <img src="https://img.shields.io/badge/go-1.23-00ADD8?logo=go&logoColor=white" alt="Go 1.23">
+  <img src="https://img.shields.io/badge/platform-windows%20%7C%20linux-lightgrey" alt="Platforms">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License: MIT"></a>
+</p>
 
 **The control agent for WolfTV** — an automated, unattended 24/7 spectator
 broadcast for *Wolfenstein: Enemy Territory*. It runs on the streaming machine,
@@ -579,3 +585,7 @@ it to the internet with the example token.
 MIT — see [LICENSE](LICENSE). Part of the WolfTV project by
 [wahke](https://wahke.lu) / [Wolffiles.eu](https://wolffiles.eu); the panel and
 the patched ET client live in separate repositories.
+
+<p align="center">
+  <a href="https://wolffiles.eu"><img src="docs/assets/powered-by-wolffiles.png" alt="Powered by Wolffiles.eu" width="320"></a>
+</p>
