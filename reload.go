@@ -68,6 +68,7 @@ func configChanges(old, next Config) (changed, needsRestart []string) {
 	hot("scene_live", old.SceneLive != next.SceneLive)
 	hot("scene_replay", old.SceneReplay != next.SceneReplay)
 	hot("scene_standby", old.SceneStandby != next.SceneStandby)
+	rst("obs_enabled", obsFlag(old.ObsEnabled) != obsFlag(next.ObsEnabled))
 	hot("obs_addr", old.ObsAddr != next.ObsAddr)
 	hot("obs_password", old.ObsPassword != next.ObsPassword)
 	hot("obs_path", old.ObsPath != next.ObsPath)
@@ -229,3 +230,5 @@ func handleReload(w http.ResponseWriter, r *http.Request) {
 	log.Printf("reload: applied=%v needs_restart=%v", changed, needsRestart)
 	writeJSON(w, 200, map[string]any{"ok": true, "changed": changed, "needs_restart": needsRestart})
 }
+
+func obsFlag(b *bool) bool { return b == nil || *b }

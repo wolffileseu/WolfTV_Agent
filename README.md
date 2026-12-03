@@ -192,6 +192,7 @@ the first reachable (and, with `skip_empty`, non-empty) server wins.
 | `server`, `watchdog`, `pipeline`, `telemetry`, `following`, `client_version` | what the live instance is doing |
 | `audio` | `{monitor, level, silent_sec, ok, default_device, device_ok}` |
 | `obs_up`, `streaming`, `obs_checked_sec` | OBS state from the background poller and its age |
+| `obs_enabled` | `false` when the agent runs without OBS |
 | `liveness` | seconds since each core loop last ticked (`director`, `pipeline-live`, `pipeline-replay`, `watchdog`, `alerts`) |
 | `pipe_hung_count`, `last_hung` | how often the live client was found hung, and the last reason |
 | `console_dropped_lines` | console lines dropped because the console window was blocked (the log file has them) |
@@ -217,6 +218,7 @@ most important keys:
 | `et_path`, `et_exe_name`, `et_args` | — / `wolftv.exe` | ET binary and launch args; pin every cvar the live instance depends on in `et_args` |
 | `resolution` | — | `720p` / `1080p` / `1440p` / `2160p`, see below |
 | `obs_addr`, `obs_password`, `obs_path` | `localhost:4455` | obs-websocket; `obs_path` lets the agent launch OBS |
+| `obs_enabled` | `true` | `false` = run without OBS (headless test box, see below): no stream, scene cuts skipped, `/scene` and `/preview` answer 409, no OBS/stream alerts; needs a restart |
 | `scene_live`, `scene_replay`, `scene_standby` | `Live` | OBS scene names |
 | `pipe_addr` | — | live client control pipe (`cl_wtvPort`), e.g. `127.0.0.1:8790` |
 | `dir_min_sec`, `dir_max_sec` | 120 / 300 | camera switch interval |
@@ -317,6 +319,34 @@ whole life, so the agent identifies an instance — also one it did not start �
 by the process listening on its pipe port (`/proc` on Linux,
 `GetExtendedTcpTable` on Windows). Only if that lookup fails does it fall back
 to a name sweep that spares the replay PID.
+
+## Headless Linux server (test box, no screen, no OBS)
+
+The agent and the WolfTV client run on a Linux server without a monitor: the
+client draws into a virtual X screen (Xvfb, software OpenGL via Mesa), and with
+`"obs_enabled": false` the agent leaves OBS out — ET, director, chat bridge,
+rotation and replays work, nothing is streamed. Good for testing; for a real
+24/7 stream use a machine with a GPU and OBS.
+
+```sh
+sudo apt install xvfb libgl1-mesa-dri          # Debian/Ubuntu
+# client: unpack WolfTV-<ver>-linux-x86_64.tar.gz to /opt/wolftv,
+# copy pak0.pk3 pak1.pk3 pak2.pk3 into /opt/wolftv/etmain, then:
+/opt/wolftv/wolftv-setup.sh --check             # missing runtime libraries?
+Xvfb :140 -screen 0 1280x720x24 -nolisten tcp &  # any free display number
+DISPLAY=:140 SDL_AUDIODRIVER=dummy ./wolftv-agent config.json
+```
+
+`config.json` (from `config.example.linux.json`): `"et_path": "/opt/wolftv/wolftv.x86_64"`,
+`"et_exe_name": "wolftv.x86_64"`, `"obs_enabled": false`, `"resolution": "720p"`,
+and `+set s_initsound 0` in `et_args` (no sound card). As a systemd service put
+`Environment=DISPLAY=:140 SDL_AUDIODRIVER=dummy` in the unit and start Xvfb
+from its own unit. To look at the screen: `xwd -display :140 -root` or a VNC
+server on the display (`x11vnc -display :140 -localhost`, then an SSH tunnel).
+
+Tested: client 1.4.0 + agent on Debian 13 under Xvfb — connect and map
+download, spectating, chat into the game, agent restart with adoption, server
+switch reusing the adopted ET, manual start ending a stray ET.
 
 ## Reliability
 

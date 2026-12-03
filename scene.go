@@ -13,6 +13,9 @@ import (
 
 // setScene switches the OBS program scene by name.
 func setScene(name string) error {
+	if !obsOn() {
+		return nil // no OBS: a scene cut is a no-op (replays still play)
+	}
 	c, err := obsClient()
 	if err != nil {
 		return err
@@ -57,6 +60,10 @@ func resolveScene(want string) string {
 // GET  /scene  -> {"scene":"<current>"}
 func handleScene(w http.ResponseWriter, r *http.Request) {
 	if !auth(w, r) {
+		return
+	}
+	if !obsOn() {
+		writeJSON(w, 409, map[string]string{"error": "OBS is disabled (obs_enabled false)"})
 		return
 	}
 	if r.Method == http.MethodGet {

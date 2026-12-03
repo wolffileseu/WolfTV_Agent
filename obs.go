@@ -39,11 +39,22 @@ func obsOptions(extra ...goobs.Option) []goobs.Option {
 	return append(opts, extra...)
 }
 
+// obsOn: OBS is used (obs_enabled is absent or true).
+func obsOn() bool { return cfg.ObsEnabled == nil || *cfg.ObsEnabled }
+
+var errOBSOff = errStr("OBS is disabled (obs_enabled false)")
+
 func obsClient() (*goobs.Client, error) {
+	if !obsOn() {
+		return nil, errOBSOff
+	}
 	return goobs.New(cfg.ObsAddr, obsOptions()...)
 }
 
 func ensureOBS() (*goobs.Client, error) {
+	if !obsOn() {
+		return nil, errOBSOff
+	}
 	if c, err := obsClient(); err == nil {
 		return c, nil
 	}
@@ -120,6 +131,10 @@ func kickOBSStatus() {
 const obsStatusEvery = 5 * time.Second
 
 func obsStatusLoop() {
+	if !obsOn() {
+		log.Println("obs: disabled (obs_enabled false) -- ET only, no stream")
+		return
+	}
 	for {
 		up, streaming := obsStreamStatus()
 		obsStatus.Lock()

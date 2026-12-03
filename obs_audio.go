@@ -22,7 +22,7 @@ import (
 const audioStaleAfter = 30 * time.Second
 
 func audioMonitor() {
-	if cfg.AudioInput == "" {
+	if cfg.AudioInput == "" || !obsOn() {
 		log.Println("audio: monitor disabled (audio_input empty)")
 		return
 	}

@@ -19,6 +19,10 @@ func handlePreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	obs, err := obsClient()
+	if err == errOBSOff {
+		writeJSON(w, 409, map[string]string{"error": "no preview: OBS is disabled (obs_enabled false)"})
+		return
+	}
 	if err != nil {
 		writeJSON(w, 503, map[string]string{"error": "obs not reachable: " + err.Error()})
 		return

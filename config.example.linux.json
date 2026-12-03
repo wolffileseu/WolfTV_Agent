@@ -37,6 +37,8 @@
   "obs_addr": "127.0.0.1:4455",
   "obs_password": "CHANGE_ME_OBS_WEBSOCKET_PASSWORD",
   "kill_obs_on_stop": false,
+  "_comment_obs_enabled": "false runs the agent WITHOUT OBS (e.g. a headless Linux test server under Xvfb): ET, director, chat, replays and rotation work; nothing is streamed, scene cuts are skipped, /scene and /preview answer 409, no OBS/stream alerts. Needs a restart.",
+  "obs_enabled": true,
   "scene_live": "Live",
   "scene_replay": "Replay",
   "scene_standby": "Standby",

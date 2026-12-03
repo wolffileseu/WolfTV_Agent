@@ -24,6 +24,9 @@ type Config struct {
 	ObsPassword     string `json:"obs_password"`      // "" = none
 	ObsBrowserInput string `json:"obs_browser_input"` // overlay source name, "" = skip
 	KillObsOnStop   bool   `json:"kill_obs_on_stop"`
+	// ObsEnabled false runs the agent without OBS (headless Linux test box):
+	// ET, director, chat, replays work; no stream, scenes and preview are no-ops.
+	ObsEnabled *bool `json:"obs_enabled,omitempty"`
 
 	// OBS scenes used for cutting the broadcast
 	SceneLive    string `json:"scene_live"`    // main scene (default "Live")

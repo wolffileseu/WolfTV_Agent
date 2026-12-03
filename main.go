@@ -169,6 +169,13 @@ func handleStart(w http.ResponseWriter, r *http.Request) {
 		st.mu.Unlock()
 	}
 
+	if !obsOn() {
+		setOverlayURL(req.OverlayURL)
+		log.Println("started on", target, "-- OBS disabled, ET only (no stream)")
+		writeJSON(w, 200, map[string]any{"ok": true, "server": target, "streaming": false, "note": "obs_enabled is false: ET only, no stream"})
+		return
+	}
+
 	time.Sleep(8 * time.Second) // let ET create its window
 
 	obs, err := ensureOBS()
@@ -250,7 +257,7 @@ func handleStop(w http.ResponseWriter, r *http.Request) {
 	if !auth(w, r) {
 		return
 	}
-	if cfg.KillObsOnStop {
+	if cfg.KillObsOnStop && obsOn() {
 		// platform_windows.go / platform_linux.go pick taskkill vs pkill.
 		// External command: never under st.mu.
 		_ = killProcessByName("obs64.exe")
@@ -359,6 +366,7 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	obsUp, streaming, checked := cachedOBSStatus()
 	resp["obs_up"] = obsUp
+	resp["obs_enabled"] = obsOn()
 	resp["streaming"] = streaming
 	if !checked.IsZero() {
 		resp["obs_checked_sec"] = int(time.Since(checked).Seconds())

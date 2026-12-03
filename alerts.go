@@ -248,6 +248,7 @@ type healthInput struct {
 	ok                         bool // false: st.mu busy, skip this round
 	desired, etRunning, pipeUp bool
 	obsUp, streaming           bool
+	obsOff                     bool // obs_enabled false: no OBS / stream alerts
 	audioWatched, audioSilent  bool
 	server                     string
 }
@@ -286,8 +287,8 @@ func (h *healthWatch) step(in healthInput, now time.Time, grace time.Duration) [
 	}
 	check(&h.et, !in.etRunning || !in.pipeUp, "et-down",
 		"ET / pipeline down for %v"+where+" — the watchdog keeps trying", "et-up", "ET pipeline is back"+where)
-	check(&h.obs, !in.obsUp, "obs-down", "OBS not reachable for %v", "obs-up", "OBS is reachable again")
-	check(&h.stream, in.obsUp && !in.streaming, "stream-down",
+	check(&h.obs, !in.obsOff && !in.obsUp, "obs-down", "OBS not reachable for %v", "obs-up", "OBS is reachable again")
+	check(&h.stream, !in.obsOff && in.obsUp && !in.streaming, "stream-down",
 		"stream is NOT live for %v (OBS up, not streaming)", "stream-up", "stream is live again")
 	check(&h.audio, in.audioWatched && in.streaming && in.audioSilent, "audio-silent",
 		"no audio on the stream for %v", "audio-back", "stream audio is back")
@@ -310,6 +311,7 @@ func gatherHealth() healthInput {
 	}
 	st.mu.Unlock()
 	in.obsUp, in.streaming, _ = cachedOBSStatus()
+	in.obsOff = !obsOn()
 	return in
 }
 

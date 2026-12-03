@@ -184,9 +184,12 @@ func stopAllET() {
 	st.mu.Lock()
 	st.kill()
 	st.mu.Unlock()
-	killPipeOwner(cfg.PipeAddr, "live")
-	if cfg.ReplayEnabled {
-		killPipeOwner(cfg.ReplayPipeAddr, "replay")
+	// an ET that got `quit` needs a moment to shut down: let it, so it is not
+	// hard-killed mid-exit; whatever is left after that is killed by PID.
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(250 * time.Millisecond) {
+		if len(pidsByName(cfg.EtExeName)) == 0 {
+			break
+		}
 	}
 	for _, pid := range pidsByName(cfg.EtExeName) {
 		killPID(pid, "start", "manual start: clean slate")
