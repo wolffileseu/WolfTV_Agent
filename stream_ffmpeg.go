@@ -534,6 +534,10 @@ func streamPipOpts(w, h int) *pipOpts {
 // pipApply shows or hides the picture in picture in the running ffmpeg (a
 // filter command on its stdin -- no restart, no gap in the stream).
 func pipApply() {
+	if obsOn() {
+		obsPipKick() // OBS: the pip is a scene item (obs_pip.go)
+		return
+	}
 	_, pip, _, _ := angleView()
 	ffs.mu.Lock()
 	defer ffs.mu.Unlock()

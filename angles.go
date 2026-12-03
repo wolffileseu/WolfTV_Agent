@@ -444,6 +444,10 @@ func angleSetProgram(k int, why string) error {
 		if replay.onAir() {
 			return nil // the replay cuts back to "live" = this angle's scene
 		}
+		// the new scene gets its picture in picture before it goes on air
+		if err := obsPipSync(); err != nil {
+			log.Println("angles: picture in picture in OBS:", err)
+		}
 		if err := setScene(angleScene(k)); err != nil {
 			ang.Lock()
 			ang.lastErr = "OBS scene " + angleScene(k) + ": " + err.Error()
@@ -1039,8 +1043,8 @@ func handleAngles(w http.ResponseWriter, r *http.Request) {
 		}
 	case req.Pip != nil:
 		k := *req.Pip
-		if obsOn() || !screenSupported {
-			writeJSON(w, 409, map[string]string{"error": "picture in picture needs the agent's own stream on Linux"})
+		if !obsOn() && !screenSupported {
+			writeJSON(w, 409, map[string]string{"error": "picture in picture needs OBS or the agent's own stream on Linux"})
 			return
 		}
 		if k < 0 || k > n {
@@ -1113,6 +1117,7 @@ func handleAnglesConfig(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		kickScreen()
+		obsPipKick() // OBS: corner, size or on/off of the pip scene item
 	}
 	writeJSON(w, 200, anglesStatus())
 }

@@ -815,14 +815,19 @@ applied live.
   and cuts as soon as that camera is there (≤ 5 s). The angles that are off air
   are kept on the next-hottest players the program angle is not on.
   Off = the panel cuts, the director moves only the camera on air.
-- **Picture in picture** (agent's own stream on Linux): a second angle small in
-  a corner (20–45 % wide), shown and hidden live through ffmpeg filter commands
-  — no gap in the stream. With *director shows a second hot player* it comes up
+- **Picture in picture**: a second angle small in a corner (20–45 % wide).
+  Agent's own stream (Linux): shown and hidden live through ffmpeg filter
+  commands — no gap in the stream. OBS (v1.12+): the agent adds the small
+  angle's window capture (the lowest window/game/X capture source of its
+  scene, e.g. `WolfTV-A2` in `Live 2`) to the scene on air as a second item of
+  the same source, sizes it into the corner, puts it below the overlay browser
+  source and switches it on and off; nothing to build in OBS. With *director shows a second hot player* it comes up
   when a second player is hot and goes after a quiet spell.
 - **OBS**: one scene per angle — `scene_live` for angle 1, `scene_angles`
   (default `Live 2`, `Live 3`, `Live 4`) each with a window capture of
-  `WolfTV-A2`, `WolfTV-A3`, `WolfTV-A4`. A replay cuts back to the angle on
-  air. Picture in picture is not done by the agent with OBS (build it in OBS).
+  `WolfTV-A2`, `WolfTV-A3`, `WolfTV-A4`. Add the sound source (`audio_input`)
+  and the overlay to every angle scene too (*Add Existing*) — only angle 1 has
+  sound. A replay cuts back to the angle on air.
 - **Without OBS** (Linux, Xvfb): every angle window has its own place on the
   large virtual screen; the one on air is moved onto the recorded rectangle,
   the picture-in-picture one onto a second place. With a 4K screen that is 9
