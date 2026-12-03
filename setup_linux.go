@@ -76,7 +76,7 @@ func runSetup(args []string) int {
 	fs.StringVar(&o.dir, "dir", "", "install directory (default /opt/wolftv as root, ~/wolftv otherwise)")
 	fs.StringVar(&o.clientDir, "client-dir", "", "use an already installed WolfTV client here (default <dir>/client)")
 	fs.StringVar(&o.paks, "paks", "", "folder with pak0.pk3 pak1.pk3 pak2.pk3 (original ET data)")
-	fs.StringVar(&o.resolution, "resolution", "720p", "stream resolution: 720p or 1080p (1080p needs a strong CPU, see README)")
+	fs.StringVar(&o.resolution, "resolution", "720p", "stream resolution: 480p 540p 720p 900p 1080p 1440p 2160p (above 720p needs a GPU, see README; changeable later in the panel)")
 	fs.StringVar(&o.streamKey, "stream-key", "", "Twitch stream key (empty = no stream yet)")
 	fs.StringVar(&o.streamURL, "stream-url", "", "full RTMP URL instead of a Twitch key")
 	fs.StringVar(&o.display, "display", "", "X display for the virtual screen (default: first free from :140)")
