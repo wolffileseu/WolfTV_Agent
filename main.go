@@ -375,6 +375,14 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 	for k, v := range live {
 		resp[k] = v
 	}
+	// a camera angle on air: "following" is its player, not the live camera's
+	if k := angleProgram(); k > 1 && anglesCount() > 1 {
+		if a := angleInst(k); a != nil && lockWithin(&a.mu, statusLockWait) {
+			t := a.tele
+			a.mu.Unlock()
+			resp["following"] = followingName(t, false, "", -1)
+		}
+	}
 	obsUp, streaming, checked := cachedOBSStatus()
 	resp["obs_up"] = obsUp
 	resp["obs_enabled"] = obsOn()

@@ -213,7 +213,7 @@ the first reachable (and, with `skip_empty`, non-empty) server wins.
 |---|---|
 | `agent_version` | version of the running binary |
 | `et_running`, `adopted`, `uptime_sec` | live ET process state (`adopted` = inherited across an agent restart) |
-| `server`, `watchdog`, `pipeline`, `telemetry`, `following`, `client_version` | what the live instance is doing |
+| `server`, `watchdog`, `pipeline`, `telemetry`, `following`, `client_version` | what the live instance is doing; `following` is the name of the player on air (with camera angles: the angle on air's player, empty in free cam); `telemetry.following` is the client's raw report (often the slot number given to `follow`) |
 | `audio` | `{monitor, level, silent_sec, ok, default_device, device_ok}` |
 | `obs_up`, `streaming`, `obs_checked_sec` | OBS state from the background poller and its age |
 | `obs_enabled` | `false` when the agent runs without OBS |
