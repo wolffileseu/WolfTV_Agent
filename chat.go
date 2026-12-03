@@ -51,6 +51,7 @@ type ChatConfig struct {
 	TwitchCommand     string   `json:"twitch_command"`      // default "!say"
 	TwitchCooldownSec int      `json:"twitch_cooldown_sec"` // per Twitch user
 	ETToTwitch        bool     `json:"et_to_twitch"`        // post game chat into Twitch chat
+	ETServerToTwitch  bool     `json:"et_server_to_twitch"` // ... including server messages (records, banners)
 	SayIntervalMs     int      `json:"say_interval_ms"`     // min gap between two says into ET
 	MaxLen            int      `json:"max_len"`             // max message length (chars)
 	BlockedWords      []string `json:"blocked_words"`       // case-insensitive substrings; message dropped
@@ -62,6 +63,7 @@ type ChatConfig struct {
 func defaultChatConfig() ChatConfig {
 	return ChatConfig{
 		WebToET:           true,
+		ETServerToTwitch:  true,
 		TwitchSay:         "mods",
 		TwitchCommand:     "!say",
 		TwitchCooldownSec: 30,
@@ -282,6 +284,9 @@ func (r *chatRing) since(seq int64, limit int) ([]ChatMsg, int64) {
 // so the split is the first ": " whose prefix ends with the clean name.
 func splitChatLine(raw, name string) (string, string) {
 	cn := strings.ToLower(cleanName(name))
+	if cn == "" {
+		return splitUnnamedChat(raw)
+	}
 	from := 0
 	for {
 		i := strings.Index(raw[from:], ": ")
@@ -455,13 +460,53 @@ func onGameChatLocked(raw, name string, team, self bool, server string) {
 		return
 	}
 	chat.add(ChatMsg{Source: "et", Name: n, Text: text, Team: team, Server: server})
-	if !team && ccfg.get().ETToTwitch {
-		who := cleanName(n)
-		if who == "" {
-			who = "server"
+	if c := ccfg.get(); !team && c.ETToTwitch {
+		if line, ok := twitchLineForGameChat(n, text, c.ETServerToTwitch); ok {
+			chatTwitchPost(line)
 		}
-		chatTwitchPost(fmt.Sprintf("[ET] %s: %s", who, cleanName(text)))
 	}
+}
+
+// splitUnnamedChat: a chat line without a sender slot. Players' lines carry
+// the game's "^7: " (name, colour reset, colon); anything else -- spree
+// records, banners, "console: ..." -- is a server message. Pure (tested).
+func splitUnnamedChat(raw string) (string, string) {
+	for _, sep := range []string{"^7): ", "^7: "} {
+		if i := strings.Index(raw, sep); i > 0 {
+			n := strings.TrimPrefix(raw[:i], "^7")
+			if sep == "^7): " {
+				n = strings.TrimPrefix(n, "(")
+			}
+			if strings.TrimSpace(cleanName(n)) != "" {
+				return n, strings.TrimSpace(raw[i+len(sep):])
+			}
+		}
+	}
+	if c := strings.ToLower(cleanName(raw)); strings.HasPrefix(c, "console: ") {
+		return "console", strings.TrimSpace(raw[strings.Index(raw, ": ")+2:])
+	}
+	return "", strings.TrimSpace(raw)
+}
+
+// isServerChat: no player behind the line.
+func isServerChat(name string) bool {
+	n := strings.ToLower(strings.TrimSpace(cleanName(name)))
+	return n == "" || n == "console"
+}
+
+// twitchLineForGameChat: how a game line reads in the Twitch chat. Pure (tested).
+func twitchLineForGameChat(name, text string, withServer bool) (string, bool) {
+	t := strings.TrimSpace(cleanName(text))
+	if t == "" {
+		return "", false
+	}
+	if isServerChat(name) {
+		if !withServer {
+			return "", false
+		}
+		return "📢 [Server] " + t, true
+	}
+	return fmt.Sprintf("🎮 %s: %s", strings.TrimSpace(cleanName(name)), t), true
 }
 
 /* ------------------------------- Twitch IRC ------------------------------- */

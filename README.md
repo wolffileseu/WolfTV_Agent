@@ -914,7 +914,7 @@ page), which writes **`chat.json`** next to `config.json` through
 | game → panel | every chat line of the live server lands in the ring (`GET /chat`); the replay instance is ignored |
 | panel → game | `POST /chat/say` → `say "[Web] name: text"` from the camera client |
 | Twitch → game | `!say text` in the Twitch chat; who may use it: `twitch_say` = `off` / `mods` / `vips` / `subs` / `everyone`, per-user cooldown (mods exempt) |
-| game → Twitch | `et_to_twitch`: public game chat is posted as `[ET] name: text` |
+| game → Twitch | `et_to_twitch`: public game chat is posted as `🎮 name: text`; server messages (spree records, banners, `console:`) as `📢 [Server] text` -- off with `et_server_to_twitch: false` |
 | Twitch → panel | every Twitch chat line is in the ring too, so the panel shows one merged chat |
 
 | `chat.json` key | default | |
@@ -924,6 +924,7 @@ page), which writes **`chat.json`** next to `config.json` through
 | `twitch_channel` | — | channel login to join (read anonymously without a chat token) |
 | `twitch_say`, `twitch_command`, `twitch_cooldown_sec` | `mods`, `!say`, 30 | Twitch → game |
 | `et_to_twitch` | `false` | game → Twitch (needs `chat:read chat:edit` on the Twitch token) |
+| `et_server_to_twitch` | `true` | with `et_to_twitch`: also server messages (lines without a player) |
 | `say_interval_ms` | 2500 | minimum gap between two messages said into the game (≥ 1000) — protects the server's flood limit |
 | `max_len` | 100 | message length cap (≤ 120) |
 | `blocked_words` | — | case-insensitive substrings; a matching message is dropped |

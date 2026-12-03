@@ -17,6 +17,9 @@ func TestSplitChatLine(t *testing.T) {
 		{"^7a: b^7: hello: world", "a: b", "a: b", "hello: world"}, // ": " inside the name
 		{"console: server restarts", "", "console", "server restarts"},
 		{"no separator at all", "", "", "no separator at all"},
+		{"Map Spree record: 39 by DrunkenOne (28 July 2026 15:19)", "", "", "Map Spree record: 39 by DrunkenOne (28 July 2026 15:19)"},
+		{"^1Rambo^7: ^2gg: all", "", "^1Rambo", "^2gg: all"},
+		{"^7(^1Rambo^7): ^5push", "", "^1Rambo", "^5push"},
 	}
 	for _, c := range cases {
 		n, txt := splitChatLine(c.raw, c.name)
@@ -209,5 +212,26 @@ func TestChatPerServer(t *testing.T) {
 	}
 	if !clampChatConfig(ChatConfig{}).chatAllowedOn("5.5.5.5:27960") {
 		t.Error("default must allow")
+	}
+}
+
+func TestTwitchLineForGameChat(t *testing.T) {
+	cases := []struct {
+		name, text string
+		srv        bool
+		want       string
+		ok         bool
+	}{
+		{"", "Map Spree record: 39 by ^1Drunken^7One", true, "📢 [Server] Map Spree record: 39 by DrunkenOne", true},
+		{"console", "restart in 5", true, "📢 [Server] restart in 5", true},
+		{"", "banner", false, "", false},
+		{"^1Rambo", "^2gg", false, "🎮 Rambo: gg", true},
+		{"^1Rambo", "^7", true, "", false},
+	}
+	for _, c := range cases {
+		got, ok := twitchLineForGameChat(c.name, c.text, c.srv)
+		if got != c.want || ok != c.ok {
+			t.Errorf("%q %q: got %q %v", c.name, c.text, got, ok)
+		}
 	}
 }
