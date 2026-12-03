@@ -682,6 +682,8 @@ func main() {
 	route("/replay/status", handleReplayStatus, fast)
 	route("/reload", handleReload, fast)
 	route("/restart", handleRestart, fast)
+	route("/backup", handleBackup, fast)
+	route("/backup/restore", handleBackupRestore, fast)
 	route("/director/config", handleDirectorConfig, fast)
 	route("/director/status", handleDirectorStatus, fast)
 	route("/twitch/status", handleTwitchStatus, fast)

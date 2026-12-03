@@ -24,6 +24,10 @@ crash.txt
 crash-*.log
 hang-*.log
 crashes.log
+stream-target.json
+clips.json
+*.restore
+backup-before-restore-*.tar.gz
 
 # editor / os
 .DS_Store

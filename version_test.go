@@ -73,8 +73,8 @@ func TestDetectVersionFlag(t *testing.T) {
 		{},
 		{"config.json"},
 		{"-dry-run"},
-		{"-versionfoo"},   // not an exact match
-		{"version"},       // missing the leading dash
+		{"-versionfoo"}, // not an exact match
+		{"version"},     // missing the leading dash
 		{"--versionfoo"},
 	}
 	for _, args := range negative {

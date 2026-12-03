@@ -80,6 +80,8 @@ One Go binary, Windows and Linux, no runtime dependencies.
   verifies the SHA-256 checksum, self-tests and swaps the binary while ET keeps
   running. Optional fully automatic mode.
 - **Bounded log** — the log file rotates by size and never fills the disk.
+- **Backup / restore** — the panel saves the agent's settings with its own
+  database and puts them back (new machine, lost Docker volume).
 - **Twitch** — automatic clips of big moments, viewer vote for the next
   server (`!vote 2` in the chat), viewer count for the panel's statistics.
 - **Extras** — Twitch title + stream markers, per-rotation pk3 cleanup,
@@ -172,6 +174,8 @@ within `http_handler_timeout_sec` (default 10 s) or return `503`; `/start`,
 | `/log` | GET | tail the agent log (`?lines=N`, max 2000) |
 | `/reload` | POST | re-read `config.json` live |
 | `/restart` | POST | re-exec the agent; the live ET keeps running |
+| `/backup` | GET | tar.gz of the settings files (see [Backup and restore](#backup-and-restore)) |
+| `/backup/restore` | POST | body: such a tar.gz; writes the files back and restarts; `?config=0` leaves `config.json` alone |
 | `/replay/segments` | GET | recorded demo segments + their highlights |
 | `/replay` | POST | air a demo segment around a highlight |
 | `/replay/stop` | POST | abort a replay, cut back to live |
@@ -667,6 +671,27 @@ Stop-Process -Name wolftv-agent -Force
 Get-Process wolftv-agent   # back; /status shows adopted: true, broadcast never dropped
 ```
 
+### Backup and restore
+
+The panel (*Backup* page, or `php backup.php` in a shell) saves the agent's
+settings together with its own database in one zip, also every night.
+`GET /backup` returns a tar.gz of the settings files next to `config.json`
+that exist: `config.json`, `director.json`, `chat.json`, `stream.json`,
+`stream-target.json`, `twitch-auth.json`, `clips.json`, `logo.png`,
+`standby.png`, `font.ttf` (plus a small manifest). Never logs, demos, crash
+dumps or `live-state.json`. It holds secrets (token, OBS password, Twitch
+tokens, stream key).
+
+`POST /backup/restore` takes such an archive (max 40 MB), checks it (only the
+names above, JSON files must parse, `config.json` must have a valid token)
+and writes the files back atomically (secret files 0600). The agent **keeps
+its own `token` and `listen`** in the restored `config.json`, so the panel
+can still reach it — a new install has a new token. `?config=0` leaves
+`config.json` alone (another machine: Windows and Linux/Docker paths
+differ). The files it replaces are saved first as
+`backup-before-restore-<time>.tar.gz`. Then it restarts like `/restart`
+(ET keeps running); refused (409) while a replay is in flight.
+
 ### Files the agent writes
 
 All next to the binary / `config.json`, all git-ignored:
@@ -682,6 +707,7 @@ All next to the binary / `config.json`, all git-ignored:
 | `overlay/` | without OBS: overlay texts, font, logo, `ffmpeg.log` (0600) |
 | `twitch-auth.json` | Twitch app + token from *Connect with Twitch* / `twitch login` (0600) |
 | `clips.json` | automatic clip settings and the last 100 clips |
+| `backup-before-restore-<ts>.tar.gz` | the settings files a restore replaced (0600) |
 | `crash-<ts>.log` | one per panic |
 | `hang-<ts>.log` | goroutine dump of a liveness stall |
 | `crashes.log` | one line per crash or stall |
