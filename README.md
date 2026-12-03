@@ -31,6 +31,12 @@ flowchart LR
 
 One Go binary, Windows and Linux, no runtime dependencies.
 
+<p align="center">
+  <a href="https://wolffileseu.github.io/WolfTV/assets/shots/stream.webp"><img src="https://wolffileseu.github.io/WolfTV/assets/shots/stream.webp" alt="The broadcast the agent streams: overlay with server, map and player, a second camera angle as picture in picture" width="720"></a><br>
+  <sub>The agent's own stream (no OBS): overlay, camera angle on air, a second angle as picture in picture.
+  Panel pictures: <a href="https://wolffileseu.github.io/WolfTV/#tour">installation guide</a>.</sub>
+</p>
+
 ## Contents
 
 - [Features](#features)
