@@ -527,7 +527,7 @@ func (t *twitchChatState) setErr(e string) {
 // token carries chat:read + chat:edit; otherwise "" (read anonymously).
 func twitchChatAuth() (token, login string, why string) {
 	if twitch == nil {
-		return "", "", "twitch_enabled is off: Twitch chat is read-only"
+		return "", "", "Twitch is not connected: chat is read-only (connect it in the panel under System)"
 	}
 	twitch.mu.Lock()
 	err := twitch.ensureTokenLocked()
@@ -536,28 +536,18 @@ func twitchChatAuth() (token, login string, why string) {
 	if err != nil {
 		return "", "", "Twitch token unavailable (" + err.Error() + "): read-only"
 	}
-	req, _ := http.NewRequest("GET", "https://id.twitch.tv/oauth2/validate", nil)
-	req.Header.Set("Authorization", "OAuth "+tok)
-	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	login, scopes, err := validateTwitchToken(tok)
 	if err != nil {
-		return "", "", "token check failed: " + err.Error()
-	}
-	defer resp.Body.Close()
-	var v struct {
-		Login  string   `json:"login"`
-		Scopes []string `json:"scopes"`
-	}
-	if resp.StatusCode != 200 || json.NewDecoder(resp.Body).Decode(&v) != nil {
-		return "", "", fmt.Sprintf("token check: HTTP %d", resp.StatusCode)
+		return "", "", err.Error()
 	}
 	has := map[string]bool{}
-	for _, s := range v.Scopes {
+	for _, s := range scopes {
 		has[s] = true
 	}
 	if !has["chat:read"] || !has["chat:edit"] {
-		return "", "", "the Twitch token lacks chat:read/chat:edit -- re-authorize (README) to post into Twitch chat; read-only for now"
+		return "", "", "the Twitch token lacks chat:read/chat:edit -- reconnect Twitch (panel: System -> Connect with Twitch, or 'twitch login'); read-only for now"
 	}
-	return tok, v.Login, ""
+	return tok, login, ""
 }
 
 // twitchChatLoop keeps one IRC connection to the configured channel. Started

@@ -41,6 +41,7 @@ const consoleHelp = `Commands (type and press Enter):
   update                     check GitHub for a newer release
   update install             download, verify and install it (ET keeps running)
   alert test                 send a test message to the alert webhook
+  twitch login               connect Twitch: opens the browser, no restart needed
   version                    agent version
   help                       this list`
 
@@ -160,6 +161,12 @@ func runConsoleCommand(line string, out io.Writer) {
 		default:
 			say("usage: update | update install")
 		}
+	case "twitch":
+		if first(args) != "login" {
+			say("usage: twitch login")
+			return
+		}
+		consoleTwitchLogin(say)
 	case "alert":
 		if first(args) != "test" {
 			say("usage: alert test")

@@ -1,5 +1,7 @@
 # local config & secrets — never commit
 config.json
+twitch-auth.json
+twitch-auth.json.tmp
 
 # build output
 wolftv-agent
@@ -12,6 +14,8 @@ dist/
 agent.log
 director.json
 director.json.tmp
+chat.json
+chat.json.tmp
 live-state.json
 live-state.json.tmp
 crash.txt

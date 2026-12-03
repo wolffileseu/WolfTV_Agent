@@ -591,28 +591,32 @@ func handleTwitchStatus(w http.ResponseWriter, r *http.Request) {
 	if !auth(w, r) {
 		return
 	}
-	if twitch == nil {
-		writeJSON(w, 200, map[string]any{"enabled": false})
-		return
+	m := map[string]any{"enabled": false}
+	if twitch != nil {
+		m = twitch.status()
 	}
-	writeJSON(w, 200, twitch.status())
+	for k, v := range twitchAuthInfo() {
+		m[k] = v
+	}
+	writeJSON(w, 200, m)
 }
 
 // setupTwitch builds the client from config and kicks off startup auth. Called
 // from main; a no-op unless twitch_enabled and the credentials are present.
 func setupTwitch() {
-	if !cfg.TwitchEnabled {
+	id, secret, refresh, fromFile := twitchCreds() // twitch-auth.json (panel / "twitch login") wins
+	if !cfg.TwitchEnabled && !fromFile {
 		return
 	}
-	if cfg.TwitchClientID == "" || cfg.TwitchClientSecret == "" || cfg.TwitchRefreshToken == "" {
-		log.Println("twitch: enabled but client_id/client_secret/refresh_token incomplete -- disabled")
+	if id == "" || secret == "" || refresh == "" {
+		log.Println("twitch: enabled but client_id/client_secret/refresh_token incomplete -- connect Twitch in the panel (System) or with 'twitch login'")
 		return
 	}
 	twitch = &twitchClient{
 		tr:            newHTTPTransport(),
-		clientID:      cfg.TwitchClientID,
-		secret:        cfg.TwitchClientSecret,
-		refreshToken:  cfg.TwitchRefreshToken,
+		clientID:      id,
+		secret:        secret,
+		refreshToken:  refresh,
 		broadcasterID: cfg.TwitchBroadcasterID, // "" -> resolved on first use
 	}
 	log.Println("twitch: enabled")

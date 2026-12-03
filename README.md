@@ -127,6 +127,7 @@ the agent; each typed line is logged as `console: > …`.
 | `log [n]` | last *n* log lines |
 | `update` / `update install` | check GitHub for a newer release / install it ([Self-update](#self-update)) |
 | `alert test` | post a test message to the alert webhook |
+| `twitch login` | connect Twitch: opens the browser, catches the answer on `localhost:3000`, applies it live |
 | `version`, `help` | |
 
 The **window title** always shows the current state, e.g.
@@ -167,7 +168,10 @@ within `http_handler_timeout_sec` (default 10 s) or return `503`; `/start`,
 | `/replay/status` | GET | current replay phase |
 | `/director/config` | GET/POST | read / live-update the auto-director |
 | `/director/status` | GET | what the auto-director is considering |
-| `/twitch/status` | GET | Twitch auth / title / marker state |
+| `/twitch/status` | GET | Twitch auth / title / marker state, connected login and scopes |
+| `/twitch/auth/url` | GET | authorize URL for the panel's *Connect with Twitch* (`?redirect_uri=`) |
+| `/twitch/auth` | POST | finish the connect: `{"code","state","redirect_uri"}` → token exchanged, stored, applied live |
+| `/twitch/auth/app` | POST | store Twitch client ID / secret `{"client_id","client_secret"}` |
 | `/chat` | GET | merged chat (game, panel, Twitch) after `?since=<seq>` + bridge state |
 | `/chat/say` | POST | say a panel message into the game `{"source":"web","name":"","text":""}` |
 | `/chat/config` | GET/POST | read / live-update the chat bridge (`chat.json`) |
@@ -374,6 +378,7 @@ All next to the binary / `config.json`, all git-ignored:
 | `live-state.json` | server pool / password / overlay for re-adoption (0600) |
 | `director.json` | auto-director settings changed via the API |
 | `chat.json` | chat bridge settings changed via the panel |
+| `twitch-auth.json` | Twitch app + token from *Connect with Twitch* / `twitch login` (0600) |
 | `crash-<ts>.log` | one per panic |
 | `hang-<ts>.log` | goroutine dump of a liveness stall |
 | `crashes.log` | one line per crash or stall |
@@ -622,8 +627,27 @@ Optional and isolated: a Twitch failure never disturbs the broadcast. When
 `twitch_enabled`, the agent sets the channel **title** on every server switch
 and drops **stream markers** when a replay airs.
 
+**Connect Twitch — the easy way.** Create an app once at
+[dev.twitch.tv/console/apps](https://dev.twitch.tv/console/apps) (category
+*Broadcaster Suite* or *Other*) with these **OAuth Redirect URLs**:
+`https://<your panel>/twitch-connect.php` (the panel shows the exact URL) and
+`http://localhost:3000`. Then either
+
+- **panel → System → Twitch**: enter Client ID and Secret, click **Connect
+  with Twitch**, log in as the channel account, *Authorize* — done; or
+- type **`twitch login`** in the agent window on the stream PC: the browser
+  opens, *Authorize*, done.
+
+The agent exchanges the code itself, checks the scopes
+(`channel:manage:broadcast chat:read chat:edit`), stores the token in
+**`twitch-auth.json`** next to `config.json` (mode 0600, git-ignored; its
+values win over the `twitch_*` keys, `config.json` is never rewritten) and
+applies it **live** — no restart. A stored token switches the Twitch
+integration on even with `twitch_enabled: false`. Reconnect the same way
+whenever the token is revoked or scopes are missing.
+
 <details>
-<summary><b>One-time authorization (channel owner)</b></summary>
+<summary><b>By hand (curl), if you prefer config.json</b></summary>
 
 1. Register an app at [dev.twitch.tv/console/apps](https://dev.twitch.tv/console/apps)
    with redirect URL `http://localhost:3000`; note the **Client ID**, create a
