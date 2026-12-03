@@ -690,6 +690,7 @@ page), which writes **`chat.json`** next to `config.json` through
 | `say_interval_ms` | 2500 | minimum gap between two messages said into the game (≥ 1000) — protects the server's flood limit |
 | `max_len` | 100 | message length cap (≤ 120) |
 | `blocked_words` | — | case-insensitive substrings; a matching message is dropped |
+| `server_default`, `allowed_servers`, `blocked_servers` | `allow`, —, — | per-server switch for anything said into the game (`ip:port`; blocked wins, otherwise the default). On a blocked server `/chat/say` answers `423`, Twitch `!say` gets a short reply in the Twitch chat (if the agent can post), `GET /chat` reports `server_chat: false` |
 
 **Safety.** Every message goes through one queue at `say_interval_ms`; a
 full queue answers `429`. Text is sanitised before it reaches the client's

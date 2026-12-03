@@ -193,3 +193,21 @@ func TestChatConfigPersists(t *testing.T) {
 		t.Fatalf("reloaded: %+v", g)
 	}
 }
+
+func TestChatPerServer(t *testing.T) {
+	withChat(t, ChatConfig{Enabled: true, WebToET: true, BlockedServers: []string{"1.2.3.4:27960"}})
+	if err := chatSay("web", "a", "hi"); err == nil || err.(*chatErr).code != 423 {
+		t.Fatalf("blocked server: %v", err)
+	}
+	c := clampChatConfig(ChatConfig{ServerDefault: "block", AllowedServers: []string{"9.9.9.9", " 1.1.1.1:27961 "},
+		BlockedServers: []string{"9.9.9.9:27960"}})
+	cases := map[string]bool{"9.9.9.9:27960": false, "1.1.1.1:27961": true, "5.5.5.5:27960": false, "": false}
+	for srv, want := range cases {
+		if got := c.chatAllowedOn(srv); got != want {
+			t.Errorf("block default, %q: got %v", srv, got)
+		}
+	}
+	if !clampChatConfig(ChatConfig{}).chatAllowedOn("5.5.5.5:27960") {
+		t.Error("default must allow")
+	}
+}

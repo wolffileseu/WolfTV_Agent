@@ -54,6 +54,9 @@ type ChatConfig struct {
 	SayIntervalMs     int      `json:"say_interval_ms"`     // min gap between two says into ET
 	MaxLen            int      `json:"max_len"`             // max message length (chars)
 	BlockedWords      []string `json:"blocked_words"`       // case-insensitive substrings; message dropped
+	ServerDefault     string   `json:"server_default"`      // allow|block: servers in neither list
+	AllowedServers    []string `json:"allowed_servers"`     // ip:port where chat into the game is on
+	BlockedServers    []string `json:"blocked_servers"`     // ip:port where it is off (wins)
 }
 
 func defaultChatConfig() ChatConfig {
@@ -94,7 +97,49 @@ func clampChatConfig(c ChatConfig) ChatConfig {
 		}
 	}
 	c.BlockedWords = bw
+	if c.ServerDefault != "block" {
+		c.ServerDefault = "allow"
+	}
+	c.AllowedServers = normServerList(c.AllowedServers)
+	c.BlockedServers = normServerList(c.BlockedServers)
 	return c
+}
+
+// normServer lower-cases an address and adds the default ET port.
+func normServer(a string) string {
+	a = strings.ToLower(strings.TrimSpace(a))
+	if a != "" && !strings.Contains(a, ":") {
+		a += ":27960"
+	}
+	return a
+}
+
+func normServerList(in []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, a := range in {
+		if a = normServer(a); a != "" && !seen[a] && len(out) < 2000 {
+			seen[a] = true
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// chatAllowedOn reports whether messages may be said into the game on server.
+func (c ChatConfig) chatAllowedOn(server string) bool {
+	s := normServer(server)
+	for _, b := range c.BlockedServers {
+		if b == s {
+			return false
+		}
+	}
+	for _, a := range c.AllowedServers {
+		if a == s {
+			return true
+		}
+	}
+	return c.ServerDefault != "block"
 }
 
 func clampInt(v, lo, hi int) int {
@@ -146,6 +191,8 @@ func (s *chatConfigStore) get() ChatConfig {
 	defer s.mu.Unlock()
 	c := s.cur
 	c.BlockedWords = append([]string(nil), s.cur.BlockedWords...)
+	c.AllowedServers = append([]string(nil), s.cur.AllowedServers...)
+	c.BlockedServers = append([]string(nil), s.cur.BlockedServers...)
 	return c
 }
 
@@ -359,6 +406,9 @@ func chatSay(source, name, text string) error {
 	st.mu.Unlock()
 	if !up {
 		return &chatErr{503, "the camera is not on a server right now"}
+	}
+	if !c.chatAllowedOn(srv) {
+		return &chatErr{423, "chat into the game is switched off on this server"}
 	}
 	sayOnce.Do(func() { goGuarded("chat-say", sayLoop) })
 	select {
@@ -734,10 +784,13 @@ func onTwitchMessage(m ircMsg) {
 		}
 		tchat.mu.Unlock()
 		if ok {
-			if err := chatSay("twitch", name, strings.TrimSpace(rest)); err == nil {
+			err := chatSay("twitch", name, strings.TrimSpace(rest))
+			if err == nil {
 				return // chatSay put it in the ring (to_et)
-			} else {
-				log.Printf("twitch chat: !say from %s not sent: %v", name, err)
+			}
+			log.Printf("twitch chat: !say from %s not sent: %v", name, err)
+			if ce, isCE := err.(*chatErr); isCE && (ce.code == 423 || ce.code == 503 || ce.code == 403) {
+				chatTwitchPost("@" + name + " " + ce.msg + ".")
 			}
 		}
 	}
@@ -758,8 +811,12 @@ func handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	msgs, seq := chat.since(since, limit)
 	c := ccfg.get()
+	st.mu.Lock()
+	srv := st.currentServer
+	st.mu.Unlock()
 	writeJSON(w, 200, map[string]any{"seq": seq, "messages": msgs, "enabled": c.Enabled,
-		"web_to_et": c.Enabled && c.WebToET, "max_len": c.MaxLen, "twitch": tchat.status()})
+		"web_to_et": c.Enabled && c.WebToET, "max_len": c.MaxLen, "twitch": tchat.status(),
+		"server": srv, "server_chat": c.chatAllowedOn(srv)})
 }
 
 // handleChatSay: POST /chat/say {"source":"web","name":"..","text":".."}.
