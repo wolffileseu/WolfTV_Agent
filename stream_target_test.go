@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -112,5 +113,40 @@ func TestHealthFFmpegStreamDown(t *testing.T) {
 	in.streaming = true
 	if a = h.step(in, t0.Add(70*time.Second), grace); len(a) != 1 || a[0].kind != "stream-up" {
 		t.Fatalf("want stream-up, got %v", a)
+	}
+}
+
+// The full URL of a custom target carries the key: GET /stream/target masks
+// it, and the panel posting that masked value back keeps the real one.
+func TestStreamTargetServerMaskedAndKept(t *testing.T) {
+	dir := t.TempDir()
+	oldPath, oldCfg := configPath, cfg
+	defer func() {
+		configPath, cfg = oldPath, oldCfg
+		stgt.Lock()
+		stgt.cur = nil
+		stgt.Unlock()
+	}()
+	configPath = filepath.Join(dir, "config.json")
+	off := false
+	cfg.ObsEnabled = &off
+	if _, err := updateStreamTarget([]byte(`{"service":"custom","server":"rtmp://ingest.example/live/secretkey"}`)); err != nil {
+		t.Fatal(err)
+	}
+	shown := serverForPanel(*stgt.cur)
+	if strings.Contains(shown, "secretkey") {
+		t.Fatalf("key shown: %s", shown)
+	}
+	if _, err := updateStreamTarget([]byte(`{"service":"custom","server":"` + shown + `"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if stgt.cur.Server != "rtmp://ingest.example/live/secretkey" {
+		t.Fatalf("stored server = %s", stgt.cur.Server)
+	}
+	if _, err := updateStreamTarget([]byte(`{"service":"custom","server":"rtmp://other.example/live/****"}`)); err == nil {
+		t.Fatal("masked URL for a new host accepted")
+	}
+	if got := serverForPanel(StreamTarget{Service: "twitch", Server: "rtmp://live.twitch.tv/app", Key: "k"}); got != "rtmp://live.twitch.tv/app" {
+		t.Fatalf("plain ingest masked: %s", got)
 	}
 }

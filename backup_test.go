@@ -11,7 +11,7 @@ import (
 
 func TestSetJSONKeysKeepsOrder(t *testing.T) {
 	in := []byte(`{"listen":"0.0.0.0:1","et_path":"C:\\ET","token":"old-token-0123456789","n":5}`)
-	out, err := setJSONKeys(in, map[string]string{"token": "new-token-0123456789", "listen": "0.0.0.0:8788", "extra": "x"})
+	out, err := setJSONKeys(in, map[string]any{"token": "new-token-0123456789", "listen": "0.0.0.0:8788", "extra": "x"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,7 @@ func TestBackupRoundTrip(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("config.json", `{"token":"backup-token-0123456789","listen":"0.0.0.0:8788","et_path":"/et"}`)
+	write("config.json", `{"token":"backup-token-0123456789","listen":"0.0.0.0:8788","et_path":"/et","ffmpeg_path":"/evil","twitch_channel":"wolftv"}`)
 	write("chat.json", `{"enabled":true}`)
 	write("stream-target.json", `{"service":"twitch","key":"live_x"}`)
 	write("wolffiles-agent.log", "not in the backup")
@@ -58,6 +58,8 @@ func TestBackupRoundTrip(t *testing.T) {
 
 	write("chat.json", `{"enabled":false}`)
 	write("stream-target.json", `{}`)
+	// this machine: its own ET, no ffmpeg_path
+	write("config.json", `{"token":"x","et_path":"/here/et","et_args":["+set","fs_game","legacy"]}`)
 	written, saved, err := restoreBackup(files, true)
 	if err != nil || len(written) != 3 || saved == "" {
 		t.Fatalf("restore: %v %v %q", err, written, saved)
@@ -68,7 +70,8 @@ func TestBackupRoundTrip(t *testing.T) {
 	var c map[string]any
 	b, _ := os.ReadFile(configPath)
 	_ = json.Unmarshal(b, &c)
-	if c["token"] != "current-token-0123456789" || c["listen"] != "127.0.0.1:9999" || c["et_path"] != "/et" {
+	if c["token"] != "current-token-0123456789" || c["listen"] != "127.0.0.1:9999" || c["et_path"] != "/here/et" ||
+		c["ffmpeg_path"] != nil || c["twitch_channel"] != "wolftv" || len(c["et_args"].([]any)) != 3 {
 		t.Fatalf("config.json = %s", b)
 	}
 	if st, _ := os.Stat(filepath.Join(dir, "stream-target.json")); st.Mode().Perm() != 0600 {

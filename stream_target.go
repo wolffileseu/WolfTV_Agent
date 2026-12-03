@@ -91,6 +91,9 @@ func validStreamTarget(t *StreamTarget) error {
 	if strings.ContainsAny(t.Server, " \t\r\n\"'") {
 		return fmt.Errorf("server: no spaces or quotes")
 	}
+	if strings.Contains(t.Server, "****") {
+		return fmt.Errorf("server: the key is hidden (****) -- enter the full URL with the key again")
+	}
 	if strings.ContainsAny(t.Key, " \t\r\n\"'/") || len(t.Key) > 256 {
 		return fmt.Errorf("key: one word, no spaces, quotes or slashes")
 	}
@@ -165,7 +168,7 @@ func streamTargetView() map[string]any {
 	case t != nil:
 		m["source"] = "panel"
 		m["service"] = t.Service
-		m["server"] = t.Server
+		m["server"] = serverForPanel(*t)
 		m["key_set"] = t.Key != ""
 		m["target"] = maskStreamURL(targetURL(*t))
 	case u != "":
@@ -175,6 +178,19 @@ func streamTargetView() map[string]any {
 		m["source"] = "none"
 	}
 	return m
+}
+
+// serverForPanel is the server URL as GET /stream/target shows it: a full
+// URL that carries the key itself (custom without a separate key) or a
+// user:password part is masked; a plain ingest server is shown as it is. The
+// panel sends the shown value back unchanged on save, which keeps the stored
+// one (updateStreamTarget).
+func serverForPanel(t StreamTarget) string {
+	u, err := url.Parse(t.Server)
+	if t.Key == "" || err != nil || u.User != nil {
+		return maskStreamURL(t.Server)
+	}
+	return t.Server
 }
 
 // updateStreamTarget stores (or with clear removes) the target and applies it.
@@ -194,7 +210,8 @@ func updateStreamTarget(body []byte) (notes []string, err error) {
 		t := in.StreamTarget
 		// an empty key keeps the stored one (the panel never sees it)
 		if strings.TrimSpace(t.Key) == "" && prev != nil && strings.EqualFold(strings.TrimSpace(t.Service), prev.Service) &&
-			(strings.TrimSpace(t.Server) == "" || strings.TrimSpace(t.Server) == prev.Server) {
+			(strings.TrimSpace(t.Server) == "" || strings.TrimSpace(t.Server) == prev.Server ||
+				strings.TrimSpace(t.Server) == serverForPanel(*prev)) {
 			t.Key, t.Server = prev.Key, prev.Server
 		}
 		if err := validStreamTarget(&t); err != nil {

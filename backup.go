@@ -196,7 +196,7 @@ func readBackupArchive(r io.Reader) (files map[string][]byte, skipped []string, 
 
 // setJSONKeys replaces top-level string values of a JSON object, keeping the
 // key order (and adding keys that are missing). Pure (tested).
-func setJSONKeys(raw []byte, set map[string]string) ([]byte, error) {
+func setJSONKeys(raw []byte, set map[string]any) ([]byte, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	t, err := dec.Token()
 	if err != nil || t != json.Delim('{') {
@@ -255,6 +255,32 @@ func setJSONKeys(raw []byte, set map[string]string) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
+// restoreMachineKeys stay as they are on THIS machine when a backup's
+// config.json is restored: programs the agent starts and paths it writes or
+// deletes in. Restoring a backup must never make the agent run a different
+// program (the token alone gives no OS access otherwise), and the paths of
+// another PC would not fit here anyway.
+var restoreMachineKeys = []string{"et_path", "et_exe_name", "et_args", "obs_path", "ffmpeg_path",
+	"log_file", "live_homepath", "replay_homepath", "rotate_pk3_homepath", "disk_path"}
+
+// currentMachineKeys reads those keys from the current config.json as they
+// are written there (absent = null, which leaves the restored value empty).
+func currentMachineKeys() map[string]any {
+	out := map[string]any{}
+	cur := map[string]json.RawMessage{}
+	if b, err := os.ReadFile(configPath); err == nil {
+		_ = json.Unmarshal(b, &cur)
+	}
+	for _, k := range restoreMachineKeys {
+		if v, ok := cur[k]; ok {
+			out[k] = v
+		} else {
+			out[k] = nil
+		}
+	}
+	return out
+}
+
 // restoreBackup writes the files (config.json only if withConfig) after saving
 // the current ones. Returns what it wrote.
 func restoreBackup(files map[string][]byte, withConfig bool) (written []string, saved string, err error) {
@@ -262,7 +288,10 @@ func restoreBackup(files map[string][]byte, withConfig bool) (written []string, 
 		delete(files, "config.json")
 	}
 	if c, ok := files["config.json"]; ok {
-		keep := map[string]string{"token": cfg.Token, "listen": cfg.Listen}
+		keep := map[string]any{"token": cfg.Token, "listen": cfg.Listen}
+		for k, v := range currentMachineKeys() {
+			keep[k] = v
+		}
 		if c, err = setJSONKeys(c, keep); err != nil {
 			return nil, "", fmt.Errorf("config.json: %v", err)
 		}

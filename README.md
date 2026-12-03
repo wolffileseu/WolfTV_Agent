@@ -697,7 +697,11 @@ tokens, stream key).
 names above, JSON files must parse, `config.json` must have a valid token)
 and writes the files back atomically (secret files 0600). The agent **keeps
 its own `token` and `listen`** in the restored `config.json`, so the panel
-can still reach it — a new install has a new token. `?config=0` leaves
+can still reach it — a new install has a new token. It also keeps this
+machine's **programs and paths** (`et_path`, `et_exe_name`, `et_args`,
+`obs_path`, `ffmpeg_path`, `log_file`, `live_homepath`, `replay_homepath`,
+`rotate_pk3_homepath`, `disk_path`): a backup never makes the agent start a
+different program or write or delete somewhere else. `?config=0` leaves
 `config.json` alone (another machine: Windows and Linux/Docker paths
 differ). The files it replaces are saved first as
 `backup-before-restore-<time>.tar.gz`. Then it restarts like `/restart`
@@ -1240,6 +1244,22 @@ file, to a GitHub release. The self-update refuses a release without it.
 The control port can drive the stream and run client console commands.
 **Firewall it to the panel host** and use a long random `token`; never expose
 it to the internet with the example token.
+
+- The API speaks plain HTTP: the token travels in clear text. Keep the panel
+  and the agent on one machine, a LAN or a VPN (WireGuard, Tailscale), or put
+  a TLS reverse proxy in front of the agent.
+- The token is compared in constant time; every route needs it (the Twitch
+  login callback listens on 127.0.0.1 only, during `twitch login`).
+- Text that reaches the game console (`say`, chat names) is cleaned (`;`,
+  quotes, `\`, `%`, control characters); text that goes to Twitch chat has
+  control characters removed, so a player name from a game server cannot
+  inject IRC commands.
+- `GET /stream/target` never shows a stream key: a full custom URL is shown
+  masked (`…/****`); sending the masked value back keeps the stored URL.
+- A backup restore keeps this machine's token, listen address, programs and
+  paths (see Backup and restore).
+- Self-update checks the SHA256 from the release and runs `--version` on the
+  new binary before it swaps; `update_mode` defaults to `notify`.
 
 ## License
 

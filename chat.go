@@ -495,6 +495,16 @@ func isServerChat(name string) bool {
 }
 
 // twitchLineForGameChat: how a game line reads in the Twitch chat. Pure (tested).
+// ircSafe drops control characters (CR, LF, NUL, ...) from a chat line.
+func ircSafe(s string) string {
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, s))
+}
+
 func twitchLineForGameChat(name, text string, withServer bool) (string, bool) {
 	t := strings.TrimSpace(cleanName(text))
 	if t == "" {
@@ -546,6 +556,12 @@ func chatTwitchKick() {
 }
 
 func chatTwitchPost(line string) {
+	// the name comes from a game server's configstring: a CR/LF in it would
+	// end the PRIVMSG and let a server send raw IRC commands as our account
+	line = ircSafe(line)
+	if line == "" {
+		return
+	}
 	select {
 	case tchat.out <- line:
 	default: // Twitch slower than the game chat: drop rather than pile up

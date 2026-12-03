@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -101,7 +102,9 @@ var rp *instance
 /* ---------------- http ---------------- */
 
 func auth(w http.ResponseWriter, r *http.Request) bool {
-	if r.Header.Get("Authorization") != "Bearer "+cfg.Token {
+	got := []byte(r.Header.Get("Authorization"))
+	want := []byte("Bearer " + cfg.Token)
+	if cfg.Token == "" || subtle.ConstantTimeCompare(got, want) != 1 {
 		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 		return false
 	}
