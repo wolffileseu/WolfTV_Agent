@@ -248,7 +248,8 @@ type healthInput struct {
 	ok                         bool // false: st.mu busy, skip this round
 	desired, etRunning, pipeUp bool
 	obsUp, streaming           bool
-	obsOff                     bool // obs_enabled false: no OBS / stream alerts
+	obsOff                     bool // obs_enabled false: no OBS alerts
+	ffmpeg                     bool // the agent streams with ffmpeg (streaming = ffmpeg runs)
 	audioWatched, audioSilent  bool
 	server                     string
 }
@@ -288,8 +289,13 @@ func (h *healthWatch) step(in healthInput, now time.Time, grace time.Duration) [
 	check(&h.et, !in.etRunning || !in.pipeUp, "et-down",
 		"ET / pipeline down for %v"+where+" — the watchdog keeps trying", "et-up", "ET pipeline is back"+where)
 	check(&h.obs, !in.obsOff && !in.obsUp, "obs-down", "OBS not reachable for %v", "obs-up", "OBS is reachable again")
-	check(&h.stream, !in.obsOff && in.obsUp && !in.streaming, "stream-down",
-		"stream is NOT live for %v (OBS up, not streaming)", "stream-up", "stream is live again")
+	if in.ffmpeg {
+		check(&h.stream, !in.streaming, "stream-down",
+			"stream is NOT live for %v (ffmpeg not running -- see the agent log)", "stream-up", "stream is live again")
+	} else {
+		check(&h.stream, !in.obsOff && in.obsUp && !in.streaming, "stream-down",
+			"stream is NOT live for %v (OBS up, not streaming)", "stream-up", "stream is live again")
+	}
 	check(&h.audio, in.audioWatched && in.streaming && in.audioSilent, "audio-silent",
 		"no audio on the stream for %v", "audio-back", "stream audio is back")
 	return out
@@ -305,13 +311,16 @@ func gatherHealth() healthInput {
 	in.etRunning = st.etCmd != nil || st.adopted
 	in.pipeUp = st.pipeUp
 	in.server = st.currentServer
-	if cfg.AudioInput != "" && st.audioMonUp && !st.audioLastLoud.IsZero() {
+	if (cfg.AudioInput != "" || ffmpegStreamOn()) && st.audioMonUp && !st.audioLastLoud.IsZero() {
 		in.audioWatched = true
 		in.audioSilent = time.Since(st.audioLastLoud) >= time.Duration(cfg.AudioSilenceSec)*time.Second
 	}
 	st.mu.Unlock()
 	in.obsUp, in.streaming, _ = cachedOBSStatus()
 	in.obsOff = !obsOn()
+	if ffmpegStreamOn() {
+		in.ffmpeg, in.streaming = true, ffmpegStreaming()
+	}
 	return in
 }
 

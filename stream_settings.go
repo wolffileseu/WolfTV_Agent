@@ -151,6 +151,7 @@ func applyStreamOverlay(c *Config) {
 	if c.GPURender == "" {
 		c.GPURender = "auto"
 	}
+	applyStreamTarget(c) // the panel's stream target over stream_url
 }
 
 // pickEncoder resolves "auto" (and an encoder this box cannot use) against

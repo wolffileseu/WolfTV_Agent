@@ -7,8 +7,10 @@ package main
  * screen itself: ffmpeg grabs the X display ET draws into (Xvfb; on Windows
  * the ET window by its title, gdigrab), encodes it (x264 on the CPU, or
  * NVENC / VAAPI / QuickSync / AMF on a GPU -- see stream_settings.go) and
- * pushes FLV/RTMP to Twitch. No scenes and no overlay; the sound is the
- * game's own (stream_audio.go), silence only when no source is found.
+ * pushes FLV/RTMP(S) to the target (stream_url, or the panel's
+ * stream-target.json). Overlay and screen switching: overlay.go; the sound
+ * is the game's own (stream_audio.go), its level is measured from ffmpeg's
+ * log (stream_meter.go).
  *
  * Like ET, ffmpeg survives an agent restart / update: the new agent finds the
  * running ffmpeg by its command line (same stream URL) and adopts it instead
@@ -37,6 +39,7 @@ type ffStreamState struct {
 	lastErr  string
 	restarts int
 	kick     chan struct{}
+	ov       overlayParts // overlay of the running ffmpeg (for /preview)
 }
 
 var ffs = &ffStreamState{kick: make(chan struct{}, 1)}
@@ -107,7 +110,9 @@ type ffOpts struct {
 // ffmpegArgs builds the command line. Pure (tested).
 func ffmpegArgs(o ffOpts) []string {
 	size := fmt.Sprintf("%dx%d", o.W, o.H)
-	a := []string{"-hide_banner", "-loglevel", "warning", "-nostdin"}
+	// level+info: the sound meter's lines are info; the log reader keeps only
+	// warnings/errors otherwise (stream_meter.go)
+	a := []string{"-hide_banner", "-loglevel", "level+info", "-nostats", "-nostdin"}
 	if o.Encoder == "vaapi" {
 		a = append(a, "-vaapi_device", o.Render)
 	}
@@ -119,6 +124,7 @@ func ffmpegArgs(o ffOpts) []string {
 			"-video_size", size, "-i", x11Input(o.Display, o.X, o.Y))
 	}
 	audio := o.Audio
+	meter := len(audio) > 0 // measure real sound only, not the silent track
 	if len(audio) == 0 {
 		audio = []string{"-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"}
 	}
@@ -146,7 +152,11 @@ func ffmpegArgs(o ffOpts) []string {
 		a = append(a, "-sc_threshold", "0")
 	}
 	// aresample=async keeps the sound in step with the grabbed picture
-	return append(a, "-af", "aresample=async=1000", "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2", "-f", "flv", o.URL)
+	af := "aresample=async=1000"
+	if meter {
+		af += meterFilter
+	}
+	return append(a, "-af", af, "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2", "-f", "flv", o.URL)
 }
 
 // findRunningFFmpeg returns the PID of an ffmpeg already pushing to our
@@ -281,6 +291,9 @@ func ffmpegStatus() map[string]any {
 	if ffs.lastErr != "" {
 		m["last_error"] = ffs.lastErr
 	}
+	fflog.Lock()
+	m["meter"] = !fflog.meterAt.IsZero() && time.Since(fflog.meterAt) < meterStale
+	fflog.Unlock()
 	return m
 }
 
@@ -344,9 +357,17 @@ func ffmpegLoop() {
 			c.Env = append(os.Environ(), audioEnv...)
 		}
 		hideWindow(c)
-		tail := &tailBuffer{n: 2048}
-		c.Stderr = tail
-		if err := c.Start(); err != nil {
+		logf, lerr := openFFLog()
+		if lerr != nil {
+			log.Println("stream: ffmpeg log:", lerr)
+		} else {
+			c.Stderr = logf // a file: ffmpeg must not die with the agent's pipe
+		}
+		err := c.Start()
+		if logf != nil {
+			logf.Close() // ffmpeg has its own handle
+		}
+		if err != nil {
 			ffs.mu.Lock()
 			ffs.lastErr = "ffmpeg did not start: " + err.Error()
 			ffs.mu.Unlock()
@@ -355,16 +376,14 @@ func ffmpegLoop() {
 			continue
 		}
 		ffs.mu.Lock()
-		ffs.cmd, ffs.pid, ffs.since = c, c.Process.Pid, time.Now()
+		ffs.cmd, ffs.pid, ffs.since, ffs.ov = c, c.Process.Pid, time.Now(), ov
 		ffs.mu.Unlock()
 		log.Printf("stream: ffmpeg pid %d -> %s (%dx%d %d fps %d kbit/s, encoder %s, display %s)",
 			c.Process.Pid, maskStreamURL(cfg.StreamURL), w, h, cfg.StreamFPS, cfg.StreamBitrateKbps, enc, os.Getenv("DISPLAY"))
 		goGuarded("ffmpeg-wait", func() {
 			err := c.Wait()
-			msg := tail.String()
-			if i := strings.LastIndexByte(msg, '\n'); i >= 0 && len(msg)-i > 3 {
-				msg = msg[i+1:]
-			}
+			ffLogPoll()
+			msg := ffLastError()
 			msg = strings.ReplaceAll(msg, cfg.StreamURL, maskStreamURL(cfg.StreamURL))
 			ffs.mu.Lock()
 			if ffs.cmd == c {
@@ -387,6 +406,23 @@ func ffmpegLoop() {
 	}
 }
 
+var ffLoopsOnce sync.Once
+
+// ensureFFmpegLoops starts the stream and screen loops once (at startup, or
+// when the panel sets a stream target later). false = ffmpeg cannot stream here.
+func ensureFFmpegLoops() bool {
+	if !ffmpegStreamOn() {
+		return false
+	}
+	ffLoopsOnce.Do(func() {
+		setupStreamAudio()
+		goGuarded("ffmpeg-stream", ffmpegLoop)
+		goGuarded("ffmpeg-log", ffLogLoop)
+		goGuarded("screen", screenLoop)
+	})
+	return true
+}
+
 // setupFFmpegStream starts the stream loop; after an agent restart with a
 // running broadcast the stream is wanted again (and an old ffmpeg adopted).
 func setupFFmpegStream() {
@@ -396,9 +432,7 @@ func setupFFmpegStream() {
 		}
 		return
 	}
-	setupStreamAudio()
-	goGuarded("ffmpeg-stream", ffmpegLoop)
-	goGuarded("screen", screenLoop)
+	ensureFFmpegLoops()
 	st.mu.Lock()
 	desired := st.desired
 	st.mu.Unlock()

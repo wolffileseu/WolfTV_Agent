@@ -39,7 +39,7 @@
   "kill_obs_on_stop": false,
   "_comment_obs_enabled": "false runs the agent WITHOUT OBS (e.g. a headless Linux test server under Xvfb): ET, director, chat, replays and rotation work; nothing is streamed, scene cuts are skipped, /scene and /preview answer 409, no OBS/stream alerts. Needs a restart.",
   "obs_enabled": true,
-  "_comment_stream": "Only with obs_enabled false (headless server): the agent streams the ET screen itself with ffmpeg. stream_url e.g. rtmp://live.twitch.tv/app/<stream key>; empty = no stream. 720p/3500 kbit/s is what 4 CPU cores manage without a GPU.",
+  "_comment_stream": "Only with obs_enabled false (headless server): the agent streams the ET screen itself with ffmpeg. stream_url e.g. rtmp://live.twitch.tv/app/<stream key>; empty = no stream. 720p/3500 kbit/s is what 4 CPU cores manage without a GPU. The panel (System -> Stream target) can set Twitch/YouTube/Kick + key instead; that wins over stream_url.",
   "stream_url": "",
   "stream_bitrate_kbps": 3500,
   "stream_fps": 30,

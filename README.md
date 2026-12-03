@@ -63,8 +63,12 @@ One Go binary, Windows and Linux, no runtime dependencies.
 - **Self-healing** — watchdog relaunches a dead/frozen/disconnected client,
   switches away from unreachable servers, re-adopts a running ET across agent
   restarts, recovers from panics with a detailed crash report.
-- **Audio guard** — watches the stream's audio level in OBS and sends
-  `snd_restart` on silence; checks the Windows default playback device.
+- **Audio guard** — watches the stream's audio level (in OBS, or without OBS
+  in the agent's own ffmpeg) and sends `snd_restart` on silence; checks the
+  Windows default playback device.
+- **Without OBS** — streams with ffmpeg to Twitch, YouTube, Kick or any RTMP(S)
+  server (target and key set in the panel), overlay, standby picture,
+  replays and a live preview — on a headless Linux server or in Docker.
 - **Live config** — `/reload` applies most settings without a restart;
   `/restart` re-execs the agent while the broadcast keeps running.
 - **Console commands** — type `status`, `follow 3`, `exec snd_restart`,
@@ -77,7 +81,7 @@ One Go binary, Windows and Linux, no runtime dependencies.
   running. Optional fully automatic mode.
 - **Bounded log** — the log file rotates by size and never fills the disk.
 - **Extras** — Twitch title + stream markers, per-rotation pk3 cleanup,
-  CPU/RAM/GPU/disk/network stats, OBS preview screenshots.
+  CPU/RAM/GPU/disk/network stats, preview screenshots.
 
 ## Quick start
 
@@ -161,7 +165,8 @@ within `http_handler_timeout_sec` (default 10 s) or return `503`; `/start`,
 | `/scene` | GET/POST | read / switch the OBS program scene; without OBS the agent's own live / replay / standby picture |
 | `/stream/config` | GET/POST | stream quality: resolution, fps, bitrate, encoder, x264 preset, GPU rendering — applied live, kept in `stream.json` ([details](#stream-quality-and-gpu)) |
 | `/stream/hw` | GET | detected GPUs and usable encoders; `?refresh=1` tests again (a few seconds) |
-| `/preview` | GET | JPEG screenshot of the current OBS scene |
+| `/preview` | GET | JPEG still of what is on air (`?width=`, default 960): the OBS program scene, or without OBS the agent's own picture with overlay |
+| `/stream/target` | GET/POST | where the stream goes: Twitch / YouTube / Kick / any RTMP(S) server + stream key, set from the panel ([details](#stream-target-from-the-panel)) |
 | `/log` | GET | tail the agent log (`?lines=N`, max 2000) |
 | `/reload` | POST | re-read `config.json` live |
 | `/restart` | POST | re-exec the agent; the live ET keeps running |
@@ -222,12 +227,12 @@ most important keys:
 | `et_path`, `et_exe_name`, `et_args` | — / `wolftv.exe` | ET binary and launch args; pin every cvar the live instance depends on in `et_args` |
 | `resolution` | — | `480p` / `540p` / `720p` / `900p` / `1080p` / `1440p` / `2160p`, see below; the panel overrides it |
 | `obs_addr`, `obs_password`, `obs_path` | `localhost:4455` | obs-websocket; `obs_path` lets the agent launch OBS |
-| `obs_enabled` | `true` | `false` = run without OBS (headless server, see below): when the agent streams it switches the picture itself, `/preview` answers 409; with `stream_url` the agent streams with ffmpeg; needs a restart |
+| `obs_enabled` | `true` | `false` = run without OBS (headless server, see below): when the agent streams it switches the picture itself, `/preview` grabs the agent's own picture; with `stream_url` the agent streams with ffmpeg; needs a restart |
 | `scene_live`, `scene_replay`, `scene_standby` | `Live` | OBS scene names |
 | `pipe_addr` | — | live client control pipe (`cl_wtvPort`), e.g. `127.0.0.1:8790` |
 | `dir_min_sec`, `dir_max_sec` | 120 / 300 | camera switch interval |
 | `watch_interval_sec`, `tele_timeout_sec` | 60 / 30 | watchdog cadence; pipe silence that counts as a frozen client |
-| `audio_input`, `audio_silence_sec`, `audio_autofix` | — / 30 / — | OBS input to watch for silence; auto `snd_restart` |
+| `audio_input`, `audio_silence_sec`, `audio_autofix` | — / 30 / — | OBS input to watch for silence (without OBS the agent measures the stream's own sound); auto `snd_restart` |
 | `pipe_timeout_sec` | 5 | deadline per pipe write / query round-trip |
 | `pipe_keepalive_sec` | 15 | TCP keepalive on the pipe connections |
 | `http_handler_timeout_sec` | 10 | max time for a normal HTTP route (restart to change) |
@@ -441,6 +446,50 @@ Docker, `obs_enabled: false` with `stream_url`):
 On **Windows without OBS** ffmpeg records one window by its title: the
 overlay works, standby and replays are not switched (use OBS for those).
 
+### Stream target from the panel
+
+**System → Stream target** (or `POST /stream/target`) sets where the stream
+goes, without editing `config.json`:
+
+| service | server | key |
+|---|---|---|
+| Twitch | `rtmp://live.twitch.tv/app` (default) | twitch.tv dashboard → Settings → Stream |
+| YouTube | `rtmp://a.rtmp.youtube.com/live2` (default) | YouTube Studio → Go live → Stream |
+| Kick | from the Kick dashboard (`rtmps://….live-video.net:443/app/`) | Kick dashboard → Settings → Stream URL & Key |
+| custom | any `rtmp://` / `rtmps://` URL | optional (without a key the URL must be complete) |
+
+```json
+POST /stream/target {"service":"youtube","key":"abcd-efgh-ijkl"}
+POST /stream/target {"service":"youtube"}        // no key: keep the stored one
+POST /stream/target {"clear":true}               // back to config.json's stream_url
+```
+
+It is stored in `stream-target.json` (0600). The key never comes back out:
+`GET` answers `key_set`, logs and `/status` show the URL with `****`.
+Without OBS a running ffmpeg restarts on the new target (a few seconds gap);
+with OBS the target is written into OBS (*Settings → Stream*, custom server)
+and used from its next stream start.
+
+### Preview and sound level without OBS
+
+- **Preview.** `GET /preview` grabs one frame of exactly what ffmpeg streams
+  (same rectangle or window, same overlay) and returns a JPEG — the panel's
+  *Preview* page shows it every few seconds. At most one grab at a time; a
+  picture younger than a second is served again.
+- **Sound level.** ffmpeg measures the peak level of the sound it sends five
+  times a second (`astats`). `/status` → `audio` shows it (`level`, `db`,
+  `silent_sec`, `ok`), the panel shows a meter. Below −80 dB for
+  `audio_silence_sec` (30 s) is silence: logged, alert *no audio on the
+  stream* after `alert_grace_sec`, and with `audio_autofix` ET gets
+  `snd_restart` (at most every 5 min). A silent track (no sound source found)
+  is not measured.
+- ffmpeg writes its log to `overlay/ffmpeg.log` (a file, so ffmpeg survives an
+  agent restart and the next agent keeps measuring); it is emptied at 512 KB.
+  When ffmpeg exits, its last warning/error is the reason in `/status` →
+  `stream.last_error`.
+- A stream that should run but does not (ffmpeg keeps failing) raises the
+  *stream is NOT live* alert as with OBS.
+
 ### One command: `wolftv-agent setup`
 
 ```sh
@@ -519,8 +568,8 @@ box a GPU (an iGPU is enough) — see [Stream quality and GPU](#stream-quality-a
 
 | key | default | |
 |---|---|---|
-| `obs_enabled` | `true` | `false` = no OBS: the agent switches live/replay/standby itself when it streams ([above](#scenes-overlay-and-replays-without-obs)), `/preview` answers 409, no OBS alerts |
-| `stream_url` | — | with `obs_enabled: false`: ffmpeg streams the ET screen here, e.g. `rtmp://live.twitch.tv/app/<stream key>` (kept out of logs and `/status`) |
+| `obs_enabled` | `true` | `false` = no OBS: the agent switches live/replay/standby itself when it streams ([above](#scenes-overlay-and-replays-without-obs)), `/preview` shows its picture, no OBS alerts |
+| `stream_url` | — | with `obs_enabled: false`: ffmpeg streams the ET screen here, e.g. `rtmp://live.twitch.tv/app/<stream key>` (kept out of logs and `/status`). A target set in the panel ([below](#stream-target-from-the-panel)) wins |
 | `stream_bitrate_kbps` | `3500` | video bitrate (6000 for 1080p) |
 | `stream_fps` | `30` | stream frame rate |
 | `stream_preset` | `veryfast` | x264 preset (`superfast`/`ultrafast` = less CPU, worse picture) |
@@ -528,8 +577,8 @@ box a GPU (an iGPU is enough) — see [Stream quality and GPU](#stream-quality-a
 | `gpu_render` | `auto` | ET through VirtualGL on a real GPU (Linux): `auto` / `on` / `off` |
 | `ffmpeg_path` | `ffmpeg` | |
 
-All of them except `stream_url` can be changed live from the panel
-(`stream.json`).
+All of them can be changed live from the panel (`stream.json`, the target
+in `stream-target.json`).
 
 `/start` starts ET and the stream, `/stop` ends both; ffmpeg is restarted if
 it drops (`/status` → `stream`). The agent screen is `$DISPLAY`; ffmpeg grabs
@@ -624,7 +673,9 @@ All next to the binary / `config.json`, all git-ignored:
 | `live-state.json` | server pool / password / overlay for re-adoption (0600) |
 | `director.json` | auto-director settings changed via the API |
 | `chat.json` | chat bridge settings changed via the panel |
-| `stream.json` | stream quality set in the panel (resolution, fps, bitrate, encoder, GPU rendering) |
+| `stream.json` | stream quality set in the panel (resolution, fps, bitrate, encoder, GPU rendering, overlay, logo) |
+| `stream-target.json` | stream service, server and key set in the panel (0600) |
+| `overlay/` | without OBS: overlay texts, font, logo, `ffmpeg.log` (0600) |
 | `twitch-auth.json` | Twitch app + token from *Connect with Twitch* / `twitch login` (0600) |
 | `crash-<ts>.log` | one per panic |
 | `hang-<ts>.log` | goroutine dump of a liveness stall |

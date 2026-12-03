@@ -334,6 +334,7 @@ func liveStatus() (map[string]any, bool) {
 		"audio": map[string]any{
 			"monitor":    st.audioMonUp,
 			"level":      st.audioLevel,
+			"db":         audioDB(st.audioLevel),
 			"silent_sec": int(time.Since(st.audioLastLoud).Seconds()),
 			"ok": st.audioMonUp && !st.audioLastLoud.IsZero() &&
 				time.Since(st.audioLastLoud) < time.Duration(cfg.AudioSilenceSec)*time.Second,
@@ -602,6 +603,7 @@ func main() {
 	quickEditOff, quickEditErr := disableQuickEdit()
 	loadConfig()
 	loadStreamSettings()
+	loadStreamTarget()
 	applyStreamOverlay(&cfg) // panel's stream.json over config.json
 	loadDirectorConfig()
 	// Log file first and synchronously (always complete); console through a
@@ -672,6 +674,7 @@ func main() {
 	route("/system", handleSystem, fast)
 	route("/replay", handleReplay, fast)
 	route("/preview", handlePreview, fast)
+	route("/stream/target", handleStreamTarget, fast)
 	route("/replay/segments", handleReplaySegments, fast)
 	route("/replay/stop", handleReplayStop, fast)
 	route("/replay/status", handleReplayStatus, fast)

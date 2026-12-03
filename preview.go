@@ -8,19 +8,18 @@ import (
 	"github.com/andreykaipov/goobs/api/requests/sources"
 )
 
-// GET /preview -> a JPEG snapshot of the current OBS program scene, so the panel
-// can show what is actually on air. Auth-gated like everything else.
+// GET /preview -> a JPEG snapshot of what is on air, so the panel can show
+// it. Auth-gated like everything else.
 //
-// Minimal implementation: it asks obs-websocket for a screenshot of the current
-// program scene and streams the decoded JPEG back. A fuller preview.go may
-// supersede this file.
+// With OBS: obs-websocket's screenshot of the current program scene. Without
+// OBS: screenPreview (preview_screen.go) grabs the agent's own picture.
 func handlePreview(w http.ResponseWriter, r *http.Request) {
 	if !auth(w, r) {
 		return
 	}
 	obs, err := obsClient()
 	if err == errOBSOff {
-		writeJSON(w, 409, map[string]string{"error": "no preview: OBS is disabled (obs_enabled false)"})
+		screenPreview(w, r) // no OBS: a still of the agent's own picture
 		return
 	}
 	if err != nil {
