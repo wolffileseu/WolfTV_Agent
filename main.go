@@ -602,8 +602,9 @@ func main() {
 	case quickEditOff:
 		log.Println("console: QuickEdit disabled -- clicking the window can no longer freeze the agent")
 	}
-	st.pipeAddr = cfg.PipeAddr // the live instance uses the existing pipe_addr
-	adoptOrRestartLiveET()     // re-attach to a healthy live ET, or kill a hung one
+	st.pipeAddr = cfg.PipeAddr                     // the live instance uses the existing pipe_addr
+	waitForPredecessor(cfg.Listen, 10*time.Second) // after a restart: let the old process let go of ET's pipe first
+	adoptOrRestartLiveET()                         // re-attach to a healthy live ET, or kill a hung one
 	goGuarded("pipeline-live", st.pipeLoop)
 	goGuarded("director", directorLoop)
 	goGuarded("watchdog", watchdog)

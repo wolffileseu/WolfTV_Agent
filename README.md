@@ -277,8 +277,16 @@ while a replay is in flight.
 An adopted ET is watched exactly like a spawned one (by its pipe instead of a
 process handle), after a ~15 s grace for the pipe to reattach. If it dies and
 nothing was recoverable, the watchdog logs a loud error every cycle until a
-panel `/start`. On startup, an ET that accepts connections but does not answer
-is killed instead of adopted.
+panel `/start`.
+
+After a restart, an update install or a crash re-exec the new process first
+waits (up to 10 s) until the old one has released the HTTP port, i.e. has
+exited: the ET client serves one agent connection at a time and replaces the
+old one with every new connection, so probing while the predecessor is still
+attached would knock both off the pipe. On startup, an ET that accepts the
+probe but never answers (read timeout) is killed instead of adopted; an ET
+that drops the probe at once is alive and busy with another agent, so the
+probe is retried and the ET adopted — never killed.
 
 ## Reliability
 

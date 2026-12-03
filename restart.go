@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"log"
 	"net"
 	"net/http"
@@ -132,30 +133,80 @@ func adoptLiveET() {
 	log.Printf("adopt: live ET already running on %s -- re-attaching, broadcast preserved", cfg.PipeAddr)
 }
 
-// pipeHealthy is a stronger liveness test than pipeReachable: it dials, sends
+// pipeProbe is the outcome of probing ET's control pipe.
+type pipeProbe int
+
+const (
+	probeAlive  pipeProbe = iota // ET answered with a line: alive
+	probeClosed                  // ET accepted and closed / reset: alive, but another agent took the pipe
+	probeHung                    // nothing within the timeout: main loop dead
+	probeDown                    // nobody listens
+)
+
+// probePipe is a stronger liveness test than pipeReachable: it dials, sends
 // hello, and waits briefly for ANY line back from the ET client. A hung ET can
-// still accept a TCP connection (winsock still open) while its main loop is
-// dead, and pipeReachable would happily "adopt" it -- leaving the agent
-// watching a corpse forever. Any read within the timeout means the pipeline is
-// actually alive.
-func pipeHealthy(addr string, timeout time.Duration) bool {
+// still accept a TCP connection (winsock backlog) while its main loop is dead
+// -- that shows up as a read TIMEOUT. An immediate EOF/reset is the opposite: ET
+// is running its loop, it accepted us and then dropped us, because the client
+// serves one agent at a time and a newer connection replaced ours (a second
+// agent process is still attached, e.g. the predecessor during /restart).
+func probePipe(addr string, timeout time.Duration) pipeProbe {
 	if addr == "" {
-		return false
+		return probeDown
 	}
 	c, err := net.DialTimeout("tcp", addr, 2*time.Second)
 	if err != nil {
-		return false
+		return probeDown
 	}
 	defer c.Close()
 	b, _ := json.Marshal(pipeMsg{Cmd: "hello", Proto: 1})
 	_ = c.SetWriteDeadline(time.Now().Add(2 * time.Second))
 	if _, err := c.Write(append(b, '\n')); err != nil {
-		return false
+		return probeClosed
 	}
 	_ = c.SetReadDeadline(time.Now().Add(timeout))
 	sc := bufio.NewScanner(c)
 	sc.Buffer(make([]byte, 64*1024), 64*1024)
-	return sc.Scan()
+	if sc.Scan() {
+		return probeAlive
+	}
+	var ne net.Error
+	if errors.As(sc.Err(), &ne) && ne.Timeout() {
+		return probeHung
+	}
+	return probeClosed
+}
+
+// pipeHealthy reports whether ET answered the probe (see probePipe).
+func pipeHealthy(addr string, timeout time.Duration) bool {
+	return probePipe(addr, timeout) == probeAlive
+}
+
+// waitForPredecessor: after /restart, an update install or a crash re-exec the
+// previous agent process lives on for a moment -- still attached to ET's
+// control pipe, and its pipeline loop reconnects when kicked. ET serves one
+// agent connection and every new one replaces the old, so probing the pipe now
+// makes the two processes knock each other off it: the probe saw an EOF, took
+// it for a hung ET and killed both ET instances. Wait until the predecessor has
+// released the HTTP listen address, i.e. has exited, before touching the pipe.
+// A cold start (no restart reason) does not wait.
+func waitForPredecessor(listen string, max time.Duration) {
+	if os.Getenv("WTV_RESTART_REASON") == "" || listen == "" {
+		return
+	}
+	deadline := time.Now().Add(max)
+	for {
+		ln, err := net.Listen("tcp", listen)
+		if err == nil {
+			_ = ln.Close()
+			return
+		}
+		if time.Now().After(deadline) {
+			log.Printf("restart: previous agent still holds %s after %s -- continuing", listen, max)
+			return
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
 }
 
 // adoptOrRestartLiveET is the crash-restart-friendly variant of adoptLiveET: if
@@ -163,13 +214,29 @@ func pipeHealthy(addr string, timeout time.Duration) bool {
 // behaviour); if TCP dial succeeds but the pipeline is dead (hung ET), kill the
 // ET so the watchdog can bring it back cleanly. This removes the "RDP in and
 // close all ET processes" manual dance after a hard crash.
+//
+// Only a read TIMEOUT counts as hung. An ET that accepts and drops us is alive
+// (another agent holds the pipe): retry, and adopt it even if the pipe stays
+// contested -- killing a running broadcast on that evidence is never right.
 func adoptOrRestartLiveET() {
 	if !pipeReachable(cfg.PipeAddr) {
 		return // no ET running -> normal cold start, wait for /start
 	}
-	if pipeHealthy(cfg.PipeAddr, 5*time.Second) {
+	res := probeHung
+	for attempt := 1; attempt <= 4; attempt++ {
+		res = probePipe(cfg.PipeAddr, 5*time.Second)
+		if res != probeClosed {
+			break
+		}
+		log.Printf("adopt: live pipe %s dropped the probe (another agent attached?) -- retry %d/3", cfg.PipeAddr, attempt)
+		time.Sleep(time.Second)
+	}
+	switch res {
+	case probeAlive, probeClosed:
 		adoptLiveET()
 		return
+	case probeDown:
+		return // ET went away between the checks: cold start
 	}
 	log.Printf("adopt: live pipe %s accepts connections but is unresponsive -- "+
 		"killing the hung ET so the watchdog can restart it cleanly", cfg.PipeAddr)
