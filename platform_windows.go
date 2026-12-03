@@ -7,7 +7,11 @@ package main
 
 import (
 	"encoding/binary"
+	"encoding/csv"
 	"fmt"
+	"os"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -239,4 +243,26 @@ func pidListeningOn(port int) int {
 		return 0
 	}
 	return 0
+}
+
+// pidsByName lists the PIDs of processes with the image name exeName.
+func pidsByName(exeName string) []int {
+	if exeName == "" {
+		return nil
+	}
+	out, err := runBounded(10*time.Second, "tasklist", "/FI", "IMAGENAME eq "+exeName, "/FO", "CSV", "/NH")
+	if err != nil && len(out) == 0 {
+		return nil
+	}
+	recs, _ := csv.NewReader(strings.NewReader(string(out))).ReadAll()
+	var pids []int
+	for _, r := range recs {
+		if len(r) < 2 || !strings.EqualFold(r[0], exeName) {
+			continue // "INFO: No tasks are running..." and friends
+		}
+		if pid, err := strconv.Atoi(r[1]); err == nil && pid != os.Getpid() {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
 }

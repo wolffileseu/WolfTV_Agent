@@ -148,7 +148,7 @@ within `http_handler_timeout_sec` (default 10 s) or return `503`; `/start`,
 
 | Endpoint | Method | Purpose |
 |---|---|---|
-| `/start` | POST | launch ET, join the best server, start streaming |
+| `/start` | POST | launch ET, join the best server, start streaming — a **manual start is always clean**: any running ET (live, replay, strays) is ended first |
 | `/switch` | POST | switch to another server (seamless via pipeline) |
 | `/stop` | POST | stop ET and the stream (optionally kill OBS) |
 | `/status` | GET | ET / OBS / pipeline / audio / liveness status + telemetry |
@@ -299,6 +299,17 @@ The same holds for **`update install`**: the updated agent adopts the running
 live ET, the stream does not drop. A **replay ET** the old agent left behind
 cannot be driven by the new one, so it is closed (polite `quit`, then by PID);
 if OBS was still on the replay scene, the agent cuts back to live.
+
+**Exactly one live ET and at most one replay ET.** An ET that is already
+running is used, never duplicated: after a restart or update it is adopted and
+counts as running everywhere — server switches go over its pipe, the director
+drives it, the watchdog watches it. Right before the agent itself launches an
+ET, whatever still holds that instance's pipe port is ended, and so is every
+other ET process that belongs to neither instance (started by hand, left by an
+older agent). A manual `/start` (panel *Start*, console `start`) begins from a
+clean slate: all ET processes are ended first. Rotation and the panel use
+`/switch`, which reuses the running ET. Do not run a second ET by hand on the
+stream PC — the agent ends it.
 
 **ET is killed by PID, never blindly by name.** Live and replay ET share one
 executable name; every WolfTV client keeps its control pipe listening for its

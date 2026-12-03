@@ -137,13 +137,15 @@ func handleStart(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// A manual /start always begins from a clean slate: a running live ET
+	// (spawned or adopted), the replay ET and any stray ET are ended first.
+	// (Rotation and the panel's tick use /switch, which reuses a running ET.)
 	st.mu.Lock()
-	running := st.etCmd != nil
-	cur := st.currentServer
+	running := st.runningLocked()
 	st.mu.Unlock()
-	if running {
-		writeJSON(w, 409, map[string]string{"error": "already running", "server": cur})
-		return
+	if running || len(pidsByName(cfg.EtExeName)) > 0 {
+		log.Println("start: ET already running -- manual start: ending all ET processes for a clean start")
+		stopAllET()
 	}
 	// deploy probes servers over the network: never under st.mu.
 	target, err := deploy(req.Servers, req.Password, req.OverlayURL)

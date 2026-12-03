@@ -165,3 +165,30 @@ func pidListeningOn(port int) int {
 	}
 	return 0
 }
+
+// pidsByName lists the PIDs whose executable (or comm) is exeName.
+func pidsByName(exeName string) []int {
+	name := strings.TrimSuffix(exeName, ".exe")
+	if name == "" {
+		return nil
+	}
+	short := name
+	if len(short) > 15 { // comm is truncated to 15 bytes
+		short = short[:15]
+	}
+	var out []int
+	procs, _ := os.ReadDir("/proc")
+	for _, p := range procs {
+		pid, err := strconv.Atoi(p.Name())
+		if err != nil || pid == os.Getpid() {
+			continue
+		}
+		exe, _ := os.Readlink("/proc/" + p.Name() + "/exe")
+		exe = strings.TrimSuffix(exe, " (deleted)")
+		comm, _ := os.ReadFile("/proc/" + p.Name() + "/comm")
+		if (exe != "" && (exe == name || strings.HasSuffix(exe, "/"+name))) || strings.TrimSpace(string(comm)) == short {
+			out = append(out, pid)
+		}
+	}
+	return out
+}

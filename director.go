@@ -16,8 +16,12 @@ var rng = rand.New(rand.NewSource(time.Now().UnixNano()))
 /* ---------------- ET process ---------------- */
 
 // spawn starts an ET process with the given args and tracks its lifecycle in
-// the instance. Shared by the live and replay instances. Caller must hold in.mu.
+// the instance. Shared by the live and replay instances. Caller must hold in.mu;
+// it is released while leftovers and strays are cleared (ensureSingleET).
 func (in *instance) spawn(args []string) error {
+	in.mu.Unlock()
+	ensureSingleET(in)
+	in.mu.Lock()
 	cmd := exec.Command(cfg.EtPath, args...)
 	cmd.Dir = filepath.Dir(cfg.EtPath)
 	if err := cmd.Start(); err != nil {
@@ -41,6 +45,10 @@ func (in *instance) spawn(args []string) error {
 	})
 	return nil
 }
+
+// runningLocked: the instance has an ET -- spawned by us or adopted from a
+// previous agent. Caller holds in.mu.
+func (in *instance) runningLocked() bool { return in.etCmd != nil || in.adopted }
 
 func startET(server, password string) error {
 	args := withResolution(cfg.EtArgs, cfg.Resolution)
@@ -217,9 +225,11 @@ func deployHeld(servers []string, password, overlayURL string) (string, error) {
 	// running ET (i.e. this IS a rotation, not a cold /start). If ET is not
 	// running the pipeline-connect branch below is inert anyway and the normal
 	// launch path handles it.
-	rotating := cfg.RotatePK3Clear && st.etCmd != nil
+	// An ADOPTED ET (inherited across an agent restart / update) counts as
+	// running: it is switched over the pipe like a spawned one, not killed.
+	rotating := cfg.RotatePK3Clear && st.runningLocked()
 
-	if !rotating && st.etCmd != nil && st.pipeUp {
+	if !rotating && st.runningLocked() && st.pipeUp {
 		line := "connect " + target
 		if password != "" {
 			line = "password \"" + password + "\";" + line
@@ -296,7 +306,7 @@ func directorLoop() {
 		hb.beat("director")
 		time.Sleep(1 * time.Second)
 		st.mu.Lock()
-		if !st.desired || !st.pipeUp || st.etCmd == nil {
+		if !st.desired || !st.pipeUp || !st.runningLocked() {
 			st.mu.Unlock()
 			continue
 		}

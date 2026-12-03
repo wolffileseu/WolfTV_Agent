@@ -119,3 +119,77 @@ func retireOrphanReplayET() {
 		log.Printf("replay: could not identify the previous replay ET on %s -- the next replay may fail; close it by hand", addr)
 	}
 }
+
+// killPID hard-kills one process (logged with why).
+func killPID(pid int, who, why string) {
+	p, err := os.FindProcess(pid)
+	if err == nil {
+		err = p.Kill()
+	}
+	if err != nil {
+		log.Printf("et[%s]: kill pid %d (%s): %v", who, pid, why, err)
+		return
+	}
+	log.Printf("et[%s]: killed pid %d (%s)", who, pid, why)
+}
+
+// ensureSingleET runs right before an instance spawns its ET: there must be
+// exactly one live and at most one replay ET. Whatever still holds this
+// instance's pipe port is a leftover (a responsive one would have been adopted
+// or reused, not respawned), and every other ET process that belongs to
+// neither instance -- started by hand, or left by an older agent -- is a
+// stray. Both are killed by PID. The other instance's ET is never touched.
+// Caller must not hold st.mu or rp.mu.
+func ensureSingleET(in *instance) {
+	if cfg.EtExeName == "" {
+		return
+	}
+	if pid := pipeOwnerPID(in.pipeAddr); pid > 0 {
+		killPID(pid, in.name, "still holds pipe "+in.pipeAddr+" -- leftover, a fresh ET starts")
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline) && pipeReachable(in.pipeAddr); {
+			time.Sleep(250 * time.Millisecond)
+		}
+	}
+	keep := map[int]bool{}
+	for _, other := range []*instance{st, rp} {
+		if other == nil || other == in {
+			continue
+		}
+		other.mu.Lock()
+		if other.etCmd != nil && other.etCmd.Process != nil {
+			keep[other.etCmd.Process.Pid] = true
+		}
+		other.mu.Unlock()
+		if pid := pipeOwnerPID(other.pipeAddr); pid > 0 {
+			keep[pid] = true
+		}
+	}
+	for _, pid := range pidsByName(cfg.EtExeName) {
+		if !keep[pid] {
+			killPID(pid, in.name, "stray ET (neither the live nor the replay instance)")
+		}
+	}
+}
+
+// stopAllET ends both instances (polite quit first) and any stray ET. Used by
+// an explicit /start: a manual start always begins from a clean slate.
+func stopAllET() {
+	if rp != nil {
+		replay.stop()
+		rp.mu.Lock()
+		rp.kill()
+		rp.fsGame = ""
+		rp.mu.Unlock()
+	}
+	st.mu.Lock()
+	st.kill()
+	st.mu.Unlock()
+	killPipeOwner(cfg.PipeAddr, "live")
+	if cfg.ReplayEnabled {
+		killPipeOwner(cfg.ReplayPipeAddr, "replay")
+	}
+	for _, pid := range pidsByName(cfg.EtExeName) {
+		killPID(pid, "start", "manual start: clean slate")
+	}
+	time.Sleep(time.Second)
+}
