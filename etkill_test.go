@@ -99,7 +99,7 @@ func TestDeployReusesAdoptedET(t *testing.T) {
 	go func() { l, _ := rd.ReadString('\n'); line <- l }()
 	select {
 	case l := <-line:
-		if !strings.Contains(l, `"connect `+q3+`"`) {
+		if !strings.Contains(l, `;connect `+q3+`"`) || !strings.Contains(l, `password \"\"`) {
 			t.Fatalf("pipe got %q, want a pipeline connect", l)
 		}
 	case <-time.After(3 * time.Second):

@@ -26,6 +26,12 @@ type instance struct {
 	directs    bool   // run the auto-director against this instance
 	feedEvents bool   // feed this instance's actions/demos into the event feed
 
+	// pendingConnect: console line sent once the client's pipe says hello.
+	// A password-protected server is joined that way instead of with
+	// "+password <pw>" on the command line, which every local user can read
+	// in the process list.
+	pendingConnect string
+
 	mu    sync.Mutex
 	etCmd *exec.Cmd
 	// fsGame is the mod this process was LAUNCHED with. For the replay
@@ -125,11 +131,37 @@ type startReq struct {
 
 func parseStartReq(w http.ResponseWriter, r *http.Request) (*startReq, bool) {
 	var req startReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Servers) == 0 {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil || len(req.Servers) == 0 {
 		writeJSON(w, 400, map[string]string{"error": `body must be {"servers":["ip:port",...]}`})
 		return nil, false
 	}
+	if err := validServerPassword(req.Password); err != nil {
+		writeJSON(w, 400, map[string]string{"error": err.Error()})
+		return nil, false
+	}
 	return &req, true
+}
+
+// validServerPassword: a game server password goes into the client console
+// (password "<pw>"; connect ...), so it must not be able to end the quoted
+// value or the command.
+func validServerPassword(pw string) error {
+	if len(pw) > 64 {
+		return fmt.Errorf("password: at most 64 characters")
+	}
+	for _, r := range pw {
+		if r < 0x20 || r > 0x7e || r == '"' || r == ';' || r == '\\' {
+			return fmt.Errorf(`password: printable ASCII without " ; or \`)
+		}
+	}
+	return nil
+}
+
+// connectLine is the console line that joins server, with its password.
+// The password is always set (also to ""), so a password of the previous
+// server is not sent to the next one.
+func connectLine(server, password string) string {
+	return "password \"" + password + "\";connect " + server
 }
 
 func handleStart(w http.ResponseWriter, r *http.Request) {

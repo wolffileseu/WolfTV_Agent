@@ -343,8 +343,9 @@ func buildAngleArgs(k int, server, password string, at image.Point, placeWindow,
 	if placeWindow {
 		out = setArg(out, "r_windowLocation", fmt.Sprintf("0,%d,%d", at.X, at.Y))
 	}
+	out = stripArg(out, "+password")
 	if password != "" {
-		out = append(out, "+password", password)
+		return out // joins over its pipe (pendingConnect): no password in the process list
 	}
 	return append(out, "+connect", server)
 }
@@ -713,6 +714,10 @@ func angleLoop() {
 					}
 				}
 				args := buildAngleArgs(k, server, pw, at, placeWindow, shared)
+				in.pendingConnect = ""
+				if pw != "" {
+					in.pendingConnect = connectLine(server, pw)
+				}
 				in.pipeUp, in.pipeCaps, in.tele = false, nil, Telemetry{}
 				in.specSent, in.activeSince = false, time.Time{}
 				in.desired = true

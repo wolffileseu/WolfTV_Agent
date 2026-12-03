@@ -212,6 +212,18 @@ within `http_handler_timeout_sec` (default 10 s) or return `503`; `/start`,
 `/start` and `/switch` take `{"servers":["ip:port", ...], "password":"", "overlay_url":""}`;
 the first reachable (and, with `skip_empty`, non-empty) server wins.
 
+**Password-protected servers:** `password` is the server's join password
+(`g_password`; on a TV server its viewer password). Printable ASCII, at most
+64 characters, without `"`, `;` or `\` (400 otherwise). It never goes on the
+ET command line (anyone on the machine can read that in the process list):
+a fresh ET starts without `+connect` and joins with `password "…";connect …`
+over its pipe as soon as the client says hello; a running ET switches over
+the pipe the same way. The camera angles join the same way. The agent keeps
+the password for reconnects, watchdog relaunches and restarts
+(`live-state.json`, 0600); a switch to a server without password clears it.
+Only without a pipe (`pipe_addr` empty) it falls back to `+password` on the
+command line.
+
 <details>
 <summary><b><code>/status</code> fields</b></summary>
 
@@ -849,6 +861,15 @@ set sv_etltv_password "<secret>"
 # TV server: ET:Legacy etlded with tvgame.mp.<arch>.so in the mod folder
 etlded +set net_port 27961 +set fs_game legacy +tv connect <gameserver:port> <secret>
 ```
+
+Passwords: if the game server has a `g_password`, give it to the TV server as
+the third argument — `+tv connect <gameserver:port> <secret> <g_password>`.
+A TV server can have its own viewer password (`+set g_password …` on the TV
+server); WolfTV joins with it like with any password-protected server
+(`/start` / `/switch` with `"password"`, panel: the server's stored password).
+Tested: game server with `g_password` + TV server with its own viewer
+password, live camera and two angles, fresh start, switch and watchdog
+relaunch.
 
 Tested with ET:Legacy 2.86.2 (game + TV server) and WolfTV 1.5.0: the
 cameras follow the players, report `following_slot`, the director and the

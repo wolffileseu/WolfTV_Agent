@@ -343,6 +343,12 @@ func (in *instance) handlePipeLine(line []byte) {
 		in.clientVersion = m.Version
 		log.Printf("pipeline[%s]: client hello, %s proto %d caps %v",
 			in.name, m.Version, m.Proto, m.Caps)
+		if line := in.pendingConnect; line != "" {
+			in.pendingConnect = ""
+			if in.pipeExecLocked(line) {
+				log.Printf("pipeline[%s]: joining the password-protected server", in.name)
+			}
+		}
 	case "action":
 		if in.feedEvents {
 			// Capture the camera context at the instant the action lands:

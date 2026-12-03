@@ -54,11 +54,16 @@ func (in *instance) spawn(args []string) error {
 func (in *instance) runningLocked() bool { return in.etCmd != nil || in.adopted }
 
 func startET(server, password string) error {
-	args := withResolution(cfg.EtArgs, cfg.Resolution)
-	if password != "" {
-		args = append(args, "+password", password)
+	args := stripArg(stripArg(withResolution(cfg.EtArgs, cfg.Resolution), "+password"), "+connect")
+	st.pendingConnect = ""
+	switch {
+	case password != "" && cfg.PipeAddr != "":
+		st.pendingConnect = connectLine(server, password) // joins when the pipe is up
+	case password != "":
+		args = append(args, "+password", password, "+connect", server) // no pipe: the only way
+	default:
+		args = append(args, "+connect", server)
 	}
-	args = append(args, "+connect", server)
 	if err := st.spawn(args); err != nil {
 		return err
 	}
@@ -244,11 +249,7 @@ func deployHeld(servers []string, password, overlayURL string) (string, error) {
 	rotating := cfg.RotatePK3Clear && st.runningLocked()
 
 	if !rotating && st.runningLocked() && st.pipeUp {
-		line := "connect " + target
-		if password != "" {
-			line = "password \"" + password + "\";" + line
-		}
-		if st.pipeExecLocked(line) {
+		if st.pipeExecLocked(connectLine(target, password)) {
 			log.Println("deploy: pipeline connect ->", target)
 			st.currentServer = target
 			st.tele.State = "connecting" // expected brief disconnect follows
