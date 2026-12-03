@@ -183,8 +183,8 @@ func exchangeTwitchCode(clientID, secret, code, redirect string) (access, refres
 		if msg == "" {
 			msg = resp.Status
 		}
-		if strings.Contains(strings.ToLower(msg), "client secret") {
-			msg += " -- check the client secret"
+		if lm := strings.ToLower(msg); strings.Contains(lm, "client secret") || strings.Contains(lm, "invalid client") {
+			msg += " -- check client ID and secret (dev.twitch.tv/console/apps)"
 		} else if strings.Contains(strings.ToLower(msg), "authorization code") {
 			msg += " -- the code is single-use and expires after a few minutes: connect again"
 		} else if strings.Contains(strings.ToLower(msg), "redirect") {
