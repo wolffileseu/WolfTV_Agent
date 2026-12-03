@@ -37,8 +37,8 @@ import (
 )
 
 type setupOpts struct {
-	dir, clientDir, paks, resolution, streamKey, streamURL, display, listen string
-	yes, noPackages, noService, noClient, docker                            bool
+	dir, clientDir, paks, resolution, streamKey, streamURL, display, listen, token string
+	yes, noPackages, noService, noClient, docker                                   bool
 }
 
 var setupIn = bufio.NewReader(os.Stdin)
@@ -81,6 +81,7 @@ func runSetup(args []string) int {
 	fs.StringVar(&o.streamURL, "stream-url", "", "full RTMP URL instead of a Twitch key")
 	fs.StringVar(&o.display, "display", "", "X display for the virtual screen (default: first free from :140)")
 	fs.StringVar(&o.listen, "listen", "0.0.0.0:8788", "agent HTTP address")
+	fs.StringVar(&o.token, "token", "", "agent token (default: random; at least 16 characters)")
 	fs.BoolVar(&o.yes, "yes", false, "no questions: take defaults and the flags")
 	fs.BoolVar(&o.noPackages, "no-packages", false, "skip installing system packages")
 	fs.BoolVar(&o.noService, "no-service", false, "do not install systemd services")
@@ -621,9 +622,12 @@ func headlessETArgs(home string, fps int) []string {
 }
 
 func writeSetupConfig(path string, o *setupOpts, etBin string) (string, error) {
-	b := make([]byte, 20)
-	_, _ = rand.Read(b)
-	token := hex.EncodeToString(b)
+	token := o.token
+	if len(token) < 16 {
+		b := make([]byte, 20)
+		_, _ = rand.Read(b)
+		token = hex.EncodeToString(b)
+	}
 	home := filepath.Join(o.dir, "home")
 	_ = os.MkdirAll(home, 0755)
 	if _, ok := resolutionPresets[o.resolution]; !ok {
