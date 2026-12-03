@@ -112,7 +112,7 @@ func runSetup(args []string) int {
 		return 1
 	}
 
-	step(1, "System packages (virtual screen, software OpenGL, ffmpeg)")
+	step(1, "System packages (virtual screen, OpenGL, ffmpeg, PulseAudio for the game sound)")
 	if o.noPackages {
 		fmt.Println("skipped (-no-packages)")
 	} else {
@@ -268,17 +268,17 @@ type pkgPlan struct {
 func packagePlans() []pkgPlan {
 	return []pkgPlan{
 		{"apt-get", []string{"apt-get", "update"}, []string{"env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "--no-install-recommends"},
-			[]string{"xvfb", "libgl1-mesa-dri", "ffmpeg", "x11-apps", "ca-certificates"}},
+			[]string{"xvfb", "libgl1-mesa-dri", "ffmpeg", "x11-apps", "ca-certificates", "pulseaudio"}},
 		{"dnf", nil, []string{"dnf", "install", "-y"},
-			[]string{"xorg-x11-server-Xvfb", "mesa-dri-drivers", "ffmpeg|ffmpeg-free", "xwd|xorg-x11-apps"}},
+			[]string{"xorg-x11-server-Xvfb", "mesa-dri-drivers", "ffmpeg|ffmpeg-free", "xwd|xorg-x11-apps", "pulseaudio"}},
 		{"yum", nil, []string{"yum", "install", "-y"},
-			[]string{"xorg-x11-server-Xvfb", "mesa-dri-drivers", "ffmpeg|ffmpeg-free", "xorg-x11-apps"}},
+			[]string{"xorg-x11-server-Xvfb", "mesa-dri-drivers", "ffmpeg|ffmpeg-free", "xorg-x11-apps", "pulseaudio"}},
 		{"zypper", []string{"zypper", "--non-interactive", "refresh"}, []string{"zypper", "--non-interactive", "install"},
-			[]string{"xorg-x11-server-Xvfb|xvfb-run", "Mesa-dri", "ffmpeg-7|ffmpeg-6|ffmpeg-5|ffmpeg-4", "xwd"}},
+			[]string{"xorg-x11-server-Xvfb|xvfb-run", "Mesa-dri", "ffmpeg-7|ffmpeg-6|ffmpeg-5|ffmpeg-4", "xwd", "pulseaudio"}},
 		{"pacman", []string{"pacman", "-Sy"}, []string{"pacman", "-S", "--noconfirm", "--needed"},
-			[]string{"xorg-server-xvfb", "mesa", "ffmpeg", "xorg-xwd"}},
+			[]string{"xorg-server-xvfb", "mesa", "ffmpeg", "xorg-xwd", "pulseaudio"}},
 		{"apk", []string{"apk", "update"}, []string{"apk", "add"},
-			[]string{"xvfb", "mesa-dri-gallium", "ffmpeg", "xwd", "gcompat"}},
+			[]string{"xvfb", "mesa-dri-gallium", "ffmpeg", "xwd", "gcompat", "pulseaudio"}},
 	}
 }
 

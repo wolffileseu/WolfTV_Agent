@@ -238,3 +238,7 @@ func pidAlive(pid int) bool {
 }
 
 func hideWindow(c *exec.Cmd) {}
+
+// detach starts c in its own session: it outlives the agent (systemd
+// KillMode=process, docker loop) like ET does.
+func detach(c *exec.Cmd) { c.SysProcAttr = &syscall.SysProcAttr{Setsid: true} }

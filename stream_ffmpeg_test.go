@@ -114,3 +114,31 @@ func TestVendorMapping(t *testing.T) {
 		}
 	}
 }
+
+func TestFFmpegAudioAndDshow(t *testing.T) {
+	o := ffOpts{Display: ":140", URL: "rtmp://x/app/k", W: 1280, H: 720, FPS: 30, Kbps: 3500, Preset: "veryfast", Encoder: "x264",
+		Audio: []string{"-f", "pulse", "-i", "wolftv.monitor"}}
+	a := strings.Join(ffmpegArgs(o), " ")
+	if !strings.Contains(a, "-f pulse -i wolftv.monitor -map 0:v -map 1:a") || strings.Contains(a, "anullsrc") || !strings.Contains(a, "aresample") {
+		t.Fatalf("pulse audio args:\n%s", a)
+	}
+	o.Audio = nil
+	if a := strings.Join(ffmpegArgs(o), " "); !strings.Contains(a, "anullsrc") {
+		t.Fatalf("silent fallback missing:\n%s", a)
+	}
+	out := `[dshow @ 000001] "OBS Virtual Camera" (video)
+[dshow @ 000001]   Alternative name "@device_sw_{860BB310}"
+[dshow @ 000001] "Microphone (Realtek(R) Audio)" (audio)
+[dshow @ 000001] "CABLE Output (VB-Audio Virtual Cable)" (audio)
+[dshow @ 000001]   Alternative name "@device_cm_{33D9A762}"`
+	devs := dshowAudioDevices(out)
+	if len(devs) != 2 || devs[1] != "CABLE Output (VB-Audio Virtual Cable)" {
+		t.Fatalf("dshow devices %q", devs)
+	}
+	if d := pickDshowDevice(devs, "cable output"); d != devs[1] {
+		t.Fatalf("pick %q", d)
+	}
+	if d := pickDshowDevice(devs, "Voicemeeter"); d != "" {
+		t.Fatalf("pick unknown %q", d)
+	}
+}

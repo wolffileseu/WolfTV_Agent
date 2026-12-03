@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"math/rand"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -20,9 +21,13 @@ var rng = rand.New(rand.NewSource(time.Now().UnixNano()))
 func (in *instance) spawn(args []string) error {
 	in.mu.Unlock()
 	ensureSingleET(in)
+	sndEnv, sndArgs := etSoundEnv(in == st) // ffmpeg mode: live ET into our sound card
 	in.mu.Lock()
-	cmd := etCommand(args) // through vglrun when ET renders on the GPU
+	cmd := etCommand(append(append([]string(nil), args...), sndArgs...)) // through vglrun when ET renders on the GPU
 	cmd.Dir = filepath.Dir(cfg.EtPath)
+	if len(sndEnv) > 0 {
+		cmd.Env = append(os.Environ(), sndEnv...)
+	}
 	if err := cmd.Start(); err != nil {
 		return err
 	}

@@ -7,8 +7,8 @@ package main
  * screen itself: ffmpeg grabs the X display ET draws into (Xvfb; on Windows
  * the ET window by its title, gdigrab), encodes it (x264 on the CPU, or
  * NVENC / VAAPI / QuickSync / AMF on a GPU -- see stream_settings.go) and
- * pushes FLV/RTMP to Twitch. No scenes and no overlay; the audio track is
- * silence (a headless box has no sound card; Twitch wants audio).
+ * pushes FLV/RTMP to Twitch. No scenes and no overlay; the sound is the
+ * game's own (stream_audio.go), silence only when no source is found.
  *
  * Like ET, ffmpeg survives an agent restart / update: the new agent finds the
  * running ffmpeg by its command line (same stream URL) and adopts it instead
@@ -100,6 +100,7 @@ type ffOpts struct {
 	Encoder string // x264 | nvenc | vaapi | qsv | amf
 	Render  string // VAAPI render node
 	Windows bool
+	Audio   []string // ffmpeg input args for the sound; nil = silence
 }
 
 // ffmpegArgs builds the command line. Pure (tested).
@@ -116,8 +117,12 @@ func ffmpegArgs(o ffOpts) []string {
 		a = append(a, "-f", "x11grab", "-draw_mouse", "0", "-framerate", strconv.Itoa(o.FPS),
 			"-video_size", size, "-i", x11Input(o.Display, o.X, o.Y))
 	}
-	a = append(a, "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
-		"-map", "0:v", "-map", "1:a")
+	audio := o.Audio
+	if len(audio) == 0 {
+		audio = []string{"-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"}
+	}
+	a = append(a, audio...)
+	a = append(a, "-map", "0:v", "-map", "1:a")
 	// the window grab may be a few pixels off (borders): always scale to the
 	// exact stream size
 	scale := "scale=" + strconv.Itoa(o.W) + ":" + strconv.Itoa(o.H)
@@ -139,7 +144,8 @@ func ffmpegArgs(o ffOpts) []string {
 	if o.Encoder == "" || o.Encoder == "x264" {
 		a = append(a, "-sc_threshold", "0")
 	}
-	return append(a, "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-f", "flv", o.URL)
+	// aresample=async keeps the sound in step with the grabbed picture
+	return append(a, "-af", "aresample=async=1000", "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2", "-f", "flv", o.URL)
 }
 
 // findRunningFFmpeg returns the PID of an ffmpeg already pushing to our
@@ -236,7 +242,7 @@ func ffmpegStreaming() bool {
 func ffmpegStatus() map[string]any {
 	ffs.mu.Lock()
 	defer ffs.mu.Unlock()
-	m := map[string]any{"mode": "ffmpeg", "target": maskStreamURL(cfg.StreamURL), "wanted": ffs.want,
+	m := map[string]any{"mode": "ffmpeg", "target": maskStreamURL(cfg.StreamURL), "wanted": ffs.want, "audio": streamAudioDesc(),
 		"running": ffs.pid > 0 && pidAlive(ffs.pid), "restarts": ffs.restarts}
 	if !ffs.since.IsZero() && ffs.pid > 0 {
 		m["uptime_sec"] = int(time.Since(ffs.since).Seconds())
@@ -290,11 +296,16 @@ func ffmpegLoop() {
 		if title == "" {
 			title = "WolfTV-1"
 		}
+		setupStreamAudio()
+		audioIn, audioEnv := ffmpegAudioInput()
 		ox, oy := etWindowOffset(cfg.EtArgs)
 		args := ffmpegArgs(ffOpts{Display: os.Getenv("DISPLAY"), X: ox, Y: oy, Title: title, URL: cfg.StreamURL, W: w, H: h,
 			FPS: cfg.StreamFPS, Kbps: cfg.StreamBitrateKbps, Preset: cfg.StreamPreset, Encoder: enc, Render: render,
-			Windows: runtime.GOOS == "windows"})
+			Windows: runtime.GOOS == "windows", Audio: audioIn})
 		c := exec.Command(path, args...)
+		if len(audioEnv) > 0 {
+			c.Env = append(os.Environ(), audioEnv...)
+		}
 		hideWindow(c)
 		tail := &tailBuffer{n: 2048}
 		c.Stderr = tail
@@ -348,6 +359,7 @@ func setupFFmpegStream() {
 		}
 		return
 	}
+	setupStreamAudio()
 	goGuarded("ffmpeg-stream", ffmpegLoop)
 	st.mu.Lock()
 	desired := st.desired

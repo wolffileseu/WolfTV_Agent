@@ -302,7 +302,9 @@ image has them. The NVIDIA driver itself is yours to install.
 
 **Windows without OBS.** `obs_enabled: false` plus `stream_url` works on
 Windows too: ffmpeg (`ffmpeg_path`) grabs the ET window by its title
-(`cl_wtvTitle`, gdigrab) and encodes with the chosen encoder. A Windows VM
+(`cl_wtvTitle`, gdigrab), records the sound from the virtual cable
+(`audio_input`, see [Game sound](#game-sound-without-obs)) and encodes with the
+chosen encoder. A Windows VM
 needs a display (a virtual display driver, not an RDP session) for ET to
 render.
 
@@ -387,7 +389,23 @@ The agent and the WolfTV client run on a Linux server without a monitor or
 GPU: the client draws into a virtual X screen (Xvfb, software OpenGL via
 Mesa), and the agent streams that screen itself with **ffmpeg** (x264 →
 RTMP/Twitch) — OBS would cost too much CPU there. No scenes and no overlay in
-this mode; the audio track is silence.
+this mode; the sound is the game's own (see [Game sound](#game-sound-without-obs)).
+
+### Game sound without OBS
+
+A server has no sound card, so the agent brings one: a private **PulseAudio**
+with one virtual sound card (null sink `wolftv`, socket `pulse/native` next
+to `config.json`). The live ET plays into it (`SDL_AUDIODRIVER=pulseaudio`,
+`s_initsound 1` — set by the agent at launch, whatever `et_args` say), ffmpeg
+records its monitor and encodes AAC 160 kbit/s. PulseAudio is started
+detached, so like ET and ffmpeg it keeps running through agent restarts and
+updates. The replay ET stays silent (replays are not in an ffmpeg stream).
+`setup` and the Docker image install PulseAudio; without it the stream gets a
+silent track and `/status` → `stream.audio` says why.
+
+On **Windows** ffmpeg records the virtual cable of the OBS setup: ET plays to
+*CABLE Input*, ffmpeg records the DirectShow device whose name contains
+`audio_input` (default `CABLE Output`).
 
 ### One command: `wolftv-agent setup`
 
