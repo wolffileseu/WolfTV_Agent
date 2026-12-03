@@ -142,3 +142,21 @@ func TestFFmpegAudioAndDshow(t *testing.T) {
 		t.Fatalf("pick unknown %q", d)
 	}
 }
+
+func TestIsOurGrab(t *testing.T) {
+	ours := ffmpegArgs(ffOpts{Display: ":140", X: 1, Y: 1, URL: "rtmp://x/app/OLD", W: 1280, H: 720, FPS: 30, Kbps: 3500, Preset: "veryfast"})
+	if !isOurGrab(append([]string{"ffmpeg"}, ours...), ":140", "WolfTV-1", false) {
+		t.Fatal("own grab not recognised")
+	}
+	other := ffmpegArgs(ffOpts{Display: ":99", URL: "rtmp://x/app/K", W: 1280, H: 720, FPS: 30, Kbps: 3500, Preset: "veryfast"})
+	if isOurGrab(append([]string{"ffmpeg"}, other...), ":140", "WolfTV-1", false) {
+		t.Fatal("another display's grab matched")
+	}
+	if isOurGrab([]string{"ffmpeg", "-i", "movie.mp4", ":140.0+0,0"}, ":140", "WolfTV-1", false) {
+		t.Fatal("non-x11grab matched")
+	}
+	win := []string{"ffmpeg.exe", "ffmpeg -f gdigrab -i title=WolfTV-1 -f flv rtmp://x"}
+	if !isOurGrab(win, "", "WolfTV-1", true) || isOurGrab(win, "", "WolfTV-Replay", true) {
+		t.Fatal("windows match")
+	}
+}

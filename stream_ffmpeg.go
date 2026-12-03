@@ -161,6 +161,36 @@ func findRunningFFmpeg(streamURL string) int {
 	return 0
 }
 
+// isOurGrab: an ffmpeg command line that records our screen / ET window.
+// Pure (tested).
+func isOurGrab(args []string, display, title string, windows bool) bool {
+	cl := strings.Join(args, " ")
+	if windows {
+		return strings.Contains(cl, "gdigrab") && strings.Contains(cl, "title="+title)
+	}
+	screen := strings.SplitN(x11Input(display, 0, 0), "+", 2)[0] + "+"
+	if !strings.Contains(cl, "x11grab") {
+		return false
+	}
+	for _, a := range args {
+		if strings.HasPrefix(a, screen) {
+			return true
+		}
+	}
+	return false
+}
+
+// killStrayFFmpeg ends ffmpegs that record our screen but stream somewhere
+// else (an old stream_url after the key was changed): one camera, one stream.
+func killStrayFFmpeg(display, title string) {
+	win := runtime.GOOS == "windows"
+	for _, p := range processCmdlines("ffmpeg") {
+		if isOurGrab(p.args, display, title, win) {
+			killPID(p.pid, "ffmpeg", "it records this camera but streams to another URL (stream key changed?)")
+		}
+	}
+}
+
 // tailBuffer keeps the last n bytes written to it (ffmpeg's stderr).
 type tailBuffer struct {
 	mu  sync.Mutex
@@ -296,6 +326,7 @@ func ffmpegLoop() {
 		if title == "" {
 			title = "WolfTV-1"
 		}
+		killStrayFFmpeg(os.Getenv("DISPLAY"), title)
 		setupStreamAudio()
 		audioIn, audioEnv := ffmpegAudioInput()
 		ox, oy := etWindowOffset(cfg.EtArgs)
