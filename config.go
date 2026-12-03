@@ -15,7 +15,7 @@ type Config struct {
 	EtPath    string   `json:"et_path"`     // "C:\\ETLegacy\\wolftv.exe"
 	EtExeName string   `json:"et_exe_name"` // "wolftv.exe"
 	EtArgs    []string `json:"et_args"`     // extra args
-	// Resolution preset (720p|1080p|1440p|2160p) translated into r_mode/
+	// Resolution preset (480p|540p|720p|900p|1080p|1440p|2160p) translated into r_mode/
 	// r_customwidth/r_customheight at launch, for both instances. Explicit
 	// r_custom* in et_args wins. "" = leave et_args untouched.
 	Resolution      string `json:"resolution"`
@@ -34,6 +34,12 @@ type Config struct {
 	StreamFPS         int    `json:"stream_fps"`          // 30
 	StreamPreset      string `json:"stream_preset"`       // x264 preset, veryfast
 	FFmpegPath        string `json:"ffmpeg_path"`         // "ffmpeg" (PATH)
+	// Encoder: auto (best tested one: nvenc > vaapi > qsv > amf > x264) or
+	// x264 | nvenc | vaapi | qsv | amf. GPU rendering of ET (Linux, VirtualGL):
+	// auto (when a real GPU and vglrun exist) | on | off. Both, plus resolution,
+	// fps, bitrate and preset, can be overridden from the panel (stream.json).
+	StreamEncoder string `json:"stream_encoder"`
+	GPURender     string `json:"gpu_render"`
 
 	// OBS scenes used for cutting the broadcast
 	SceneLive    string `json:"scene_live"`    // main scene (default "Live")

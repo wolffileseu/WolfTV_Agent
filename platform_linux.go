@@ -9,6 +9,8 @@ import (
 	"bufio"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -192,3 +194,47 @@ func pidsByName(exeName string) []int {
 	}
 	return out
 }
+
+type procCmd struct {
+	pid  int
+	args []string
+}
+
+// processCmdlines lists processes whose executable name contains name, with
+// their argv (/proc).
+func processCmdlines(name string) []procCmd {
+	var out []procCmd
+	procs, _ := os.ReadDir("/proc")
+	for _, p := range procs {
+		pid, err := strconv.Atoi(p.Name())
+		if err != nil || pid == os.Getpid() {
+			continue
+		}
+		b, err := os.ReadFile("/proc/" + p.Name() + "/cmdline")
+		if err != nil || len(b) == 0 {
+			continue
+		}
+		args := strings.Split(strings.TrimRight(string(b), "\x00"), "\x00")
+		if strings.Contains(filepath.Base(args[0]), name) {
+			out = append(out, procCmd{pid, args})
+		}
+	}
+	return out
+}
+
+func pidAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return false
+	}
+	// a zombie (Z) is dead for our purposes
+	if i := strings.LastIndexByte(string(b), ')'); i > 0 && i+2 < len(b) && b[i+2] == 'Z' {
+		return false
+	}
+	return true
+}
+
+func hideWindow(c *exec.Cmd) {}

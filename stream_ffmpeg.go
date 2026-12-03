@@ -4,9 +4,11 @@ package main
  *
  * On a headless Linux server OBS is too heavy (it composites on the CPU as
  * well). With obs_enabled false and stream_url set, the agent streams the ET
- * screen itself: ffmpeg grabs the X display ET draws into (Xvfb), encodes
- * x264 and pushes FLV/RTMP to Twitch. No scenes and no overlay; the audio
- * track is silence (a headless box has no sound card; Twitch wants audio).
+ * screen itself: ffmpeg grabs the X display ET draws into (Xvfb; on Windows
+ * the ET window by its title, gdigrab), encodes it (x264 on the CPU, or
+ * NVENC / VAAPI / QuickSync / AMF on a GPU -- see stream_settings.go) and
+ * pushes FLV/RTMP to Twitch. No scenes and no overlay; the audio track is
+ * silence (a headless box has no sound card; Twitch wants audio).
  *
  * Like ET, ffmpeg survives an agent restart / update: the new agent finds the
  * running ffmpeg by its command line (same stream URL) and adopts it instead
@@ -19,7 +21,6 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -42,7 +43,7 @@ var ffs = &ffStreamState{kick: make(chan struct{}, 1)}
 
 // ffmpegStreamOn: the agent streams with ffmpeg (no OBS, stream_url set).
 func ffmpegStreamOn() bool {
-	return !obsOn() && cfg.StreamURL != "" && runtime.GOOS == "linux"
+	return !obsOn() && cfg.StreamURL != "" && (runtime.GOOS == "linux" || runtime.GOOS == "windows")
 }
 
 // maskStreamURL hides the stream key for logs and /status.
@@ -65,67 +66,93 @@ func streamSize() (int, int) {
 	return 1280, 720
 }
 
-// x11Input turns $DISPLAY into ffmpeg's x11grab input ("host:N.S+0,0").
-func x11Input(display string) string {
+// x11Input turns $DISPLAY into ffmpeg's x11grab input ("host:N.S+X,Y").
+func x11Input(display string, x, y int) string {
 	if display == "" {
 		display = ":0"
 	}
 	if i := strings.LastIndexByte(display, ':'); i >= 0 && !strings.Contains(display[i:], ".") {
 		display += ".0"
 	}
-	return display + "+0,0"
+	return fmt.Sprintf("%s+%d,%d", display, x, y)
+}
+
+// etWindowOffset is where ET's window sits on the X screen: from
+// r_windowLocation "display,x,y" in et_args (setup uses 0,1,1), else 0,0.
+func etWindowOffset(args []string) (int, int) {
+	var d, x, y int
+	if n, _ := fmt.Sscanf(argValue(args, "r_windowLocation"), "%d,%d,%d", &d, &x, &y); n == 3 && x >= 0 && y >= 0 {
+		return x, y
+	}
+	return 0, 0
+}
+
+// ffOpts is everything one ffmpeg command line depends on.
+type ffOpts struct {
+	Display string // X display (Linux)
+	X, Y    int    // ET window position on it
+	Title   string // ET window title (Windows gdigrab)
+	URL     string
+	W, H    int
+	FPS     int
+	Kbps    int
+	Preset  string // x264 preset
+	Encoder string // x264 | nvenc | vaapi | qsv | amf
+	Render  string // VAAPI render node
+	Windows bool
 }
 
 // ffmpegArgs builds the command line. Pure (tested).
-func ffmpegArgs(display, streamURL string, w, h, fps, kbps int, preset string) []string {
-	return []string{
-		"-hide_banner", "-loglevel", "warning", "-nostdin",
-		"-thread_queue_size", "512",
-		"-f", "x11grab", "-draw_mouse", "0", "-framerate", strconv.Itoa(fps),
-		"-video_size", fmt.Sprintf("%dx%d", w, h), "-i", x11Input(display),
-		"-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
-		"-map", "0:v", "-map", "1:a",
-		"-c:v", "libx264", "-preset", preset, "-pix_fmt", "yuv420p",
-		"-b:v", strconv.Itoa(kbps) + "k", "-maxrate", strconv.Itoa(kbps) + "k",
-		"-bufsize", strconv.Itoa(2*kbps) + "k",
-		"-g", strconv.Itoa(2 * fps), "-keyint_min", strconv.Itoa(2 * fps), "-sc_threshold", "0",
-		"-c:a", "aac", "-b:a", "128k", "-ar", "44100",
-		"-f", "flv", streamURL,
+func ffmpegArgs(o ffOpts) []string {
+	size := fmt.Sprintf("%dx%d", o.W, o.H)
+	a := []string{"-hide_banner", "-loglevel", "warning", "-nostdin"}
+	if o.Encoder == "vaapi" {
+		a = append(a, "-vaapi_device", o.Render)
 	}
+	a = append(a, "-thread_queue_size", "512")
+	if o.Windows {
+		a = append(a, "-f", "gdigrab", "-draw_mouse", "0", "-framerate", strconv.Itoa(o.FPS), "-i", "title="+o.Title)
+	} else {
+		a = append(a, "-f", "x11grab", "-draw_mouse", "0", "-framerate", strconv.Itoa(o.FPS),
+			"-video_size", size, "-i", x11Input(o.Display, o.X, o.Y))
+	}
+	a = append(a, "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
+		"-map", "0:v", "-map", "1:a")
+	// the window grab may be a few pixels off (borders): always scale to the
+	// exact stream size
+	scale := "scale=" + strconv.Itoa(o.W) + ":" + strconv.Itoa(o.H)
+	kb := strconv.Itoa(o.Kbps) + "k"
+	switch o.Encoder {
+	case "nvenc":
+		a = append(a, "-vf", scale+",format=yuv420p", "-c:v", "h264_nvenc", "-preset", "p4", "-tune", "ll", "-rc", "cbr")
+	case "vaapi":
+		a = append(a, "-vf", scale+",format=nv12,hwupload", "-c:v", "h264_vaapi", "-rc_mode", "CBR")
+	case "qsv":
+		a = append(a, "-vf", scale+",format=nv12", "-c:v", "h264_qsv", "-preset", "veryfast")
+	case "amf":
+		a = append(a, "-vf", scale+",format=yuv420p", "-c:v", "h264_amf", "-usage", "lowlatency", "-rc", "cbr")
+	default:
+		a = append(a, "-vf", scale, "-c:v", "libx264", "-preset", o.Preset, "-pix_fmt", "yuv420p")
+	}
+	a = append(a, "-b:v", kb, "-maxrate", kb, "-bufsize", strconv.Itoa(2*o.Kbps)+"k",
+		"-g", strconv.Itoa(2*o.FPS), "-keyint_min", strconv.Itoa(2*o.FPS))
+	if o.Encoder == "" || o.Encoder == "x264" {
+		a = append(a, "-sc_threshold", "0")
+	}
+	return append(a, "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-f", "flv", o.URL)
 }
 
 // findRunningFFmpeg returns the PID of an ffmpeg already pushing to our
-// stream URL (left by a previous agent), 0 if none. Linux /proc.
+// stream URL (left by a previous agent), 0 if none.
 func findRunningFFmpeg(streamURL string) int {
-	procs, _ := os.ReadDir("/proc")
-	for _, p := range procs {
-		pid, err := strconv.Atoi(p.Name())
-		if err != nil || pid == os.Getpid() {
-			continue
-		}
-		b, err := os.ReadFile("/proc/" + p.Name() + "/cmdline")
-		if err != nil || len(b) == 0 {
-			continue
-		}
-		args := strings.Split(strings.TrimRight(string(b), "\x00"), "\x00")
-		if !strings.Contains(filepath.Base(args[0]), "ffmpeg") {
-			continue
-		}
-		for _, a := range args[1:] {
-			if a == streamURL {
-				return pid
+	for _, p := range processCmdlines("ffmpeg") {
+		for _, a := range p.args[1:] {
+			if a == streamURL || strings.Contains(a, streamURL) {
+				return p.pid
 			}
 		}
 	}
 	return 0
-}
-
-func pidAlive(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	_, err := os.Stat("/proc/" + strconv.Itoa(pid))
-	return err == nil
 }
 
 // tailBuffer keeps the last n bytes written to it (ffmpeg's stderr).
@@ -186,6 +213,20 @@ func ffmpegStreamStop() {
 	log.Println("stream: ffmpeg stopped")
 }
 
+// ffmpegRestart stops the running ffmpeg; the loop starts a new one with the
+// current settings. false = nothing was streaming.
+func ffmpegRestart() bool {
+	ffs.mu.Lock()
+	want, pid := ffs.want, ffs.pid
+	ffs.mu.Unlock()
+	if !want || pid <= 0 {
+		return false
+	}
+	ffmpegStreamStop()
+	ffmpegStreamStart()
+	return true
+}
+
 func ffmpegStreaming() bool {
 	ffs.mu.Lock()
 	defer ffs.mu.Unlock()
@@ -241,8 +282,20 @@ func ffmpegLoop() {
 			path = "ffmpeg"
 		}
 		w, h := streamSize()
-		args := ffmpegArgs(os.Getenv("DISPLAY"), cfg.StreamURL, w, h, cfg.StreamFPS, cfg.StreamBitrateKbps, cfg.StreamPreset)
+		enc, render, note := currentEncoder()
+		if note != "" {
+			log.Println("stream:", note)
+		}
+		title := argValue(cfg.EtArgs, "cl_wtvTitle")
+		if title == "" {
+			title = "WolfTV-1"
+		}
+		ox, oy := etWindowOffset(cfg.EtArgs)
+		args := ffmpegArgs(ffOpts{Display: os.Getenv("DISPLAY"), X: ox, Y: oy, Title: title, URL: cfg.StreamURL, W: w, H: h,
+			FPS: cfg.StreamFPS, Kbps: cfg.StreamBitrateKbps, Preset: cfg.StreamPreset, Encoder: enc, Render: render,
+			Windows: runtime.GOOS == "windows"})
 		c := exec.Command(path, args...)
+		hideWindow(c)
 		tail := &tailBuffer{n: 2048}
 		c.Stderr = tail
 		if err := c.Start(); err != nil {
@@ -256,8 +309,8 @@ func ffmpegLoop() {
 		ffs.mu.Lock()
 		ffs.cmd, ffs.pid, ffs.since = c, c.Process.Pid, time.Now()
 		ffs.mu.Unlock()
-		log.Printf("stream: ffmpeg pid %d -> %s (%dx%d %d fps %d kbit/s %s, display %s)",
-			c.Process.Pid, maskStreamURL(cfg.StreamURL), w, h, cfg.StreamFPS, cfg.StreamBitrateKbps, cfg.StreamPreset, os.Getenv("DISPLAY"))
+		log.Printf("stream: ffmpeg pid %d -> %s (%dx%d %d fps %d kbit/s, encoder %s, display %s)",
+			c.Process.Pid, maskStreamURL(cfg.StreamURL), w, h, cfg.StreamFPS, cfg.StreamBitrateKbps, enc, os.Getenv("DISPLAY"))
 		goGuarded("ffmpeg-wait", func() {
 			err := c.Wait()
 			msg := tail.String()
@@ -294,15 +347,6 @@ func setupFFmpegStream() {
 			log.Println("stream: no OBS and no stream_url -- ET only, nothing is streamed")
 		}
 		return
-	}
-	if cfg.StreamFPS <= 0 {
-		cfg.StreamFPS = 30
-	}
-	if cfg.StreamBitrateKbps <= 0 {
-		cfg.StreamBitrateKbps = 3500
-	}
-	if cfg.StreamPreset == "" {
-		cfg.StreamPreset = "veryfast"
 	}
 	goGuarded("ffmpeg-stream", ffmpegLoop)
 	st.mu.Lock()

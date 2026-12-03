@@ -7,14 +7,20 @@ import (
 	"sync"
 )
 
+// resolutionOrder lists the presets small to large (panel, validation).
+var resolutionOrder = []string{"480p", "540p", "720p", "900p", "1080p", "1440p", "2160p"}
+
 // Resolution presets. The stream resolution used to live in et_args as raw
 // r_mode / r_customwidth / r_customheight, which is fiddly to edit and easy to
-// get wrong. The `resolution` config field ("720p".."2160p") is translated into
+// get wrong. The `resolution` config field ("480p".."2160p") is translated into
 // those cvars when the launch args are built, for both the live and the replay
 // instance.
 
 var resolutionPresets = map[string][2]int{
+	"480p":  {854, 480},
+	"540p":  {960, 540},
 	"720p":  {1280, 720},
+	"900p":  {1600, 900},
 	"1080p": {1920, 1080},
 	"1440p": {2560, 1440},
 	"2160p": {3840, 2160},

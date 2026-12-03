@@ -47,3 +47,9 @@ func TestExtractTarGzStripsTopAndRefusesEscape(t *testing.T) {
 		t.Fatal("path escape accepted")
 	}
 }
+
+func TestHeadlessWindowOffset(t *testing.T) {
+	if x, y := etWindowOffset(headlessETArgs("/h", 30)); x != 1 || y != 1 {
+		t.Fatalf("headless window offset %d,%d", x, y)
+	}
+}

@@ -601,6 +601,8 @@ func main() {
 	// the agent (Windows QuickEdit). Logged once the log sink is up.
 	quickEditOff, quickEditErr := disableQuickEdit()
 	loadConfig()
+	loadStreamSettings()
+	applyStreamOverlay(&cfg) // panel's stream.json over config.json
 	loadDirectorConfig()
 	// Log file first and synchronously (always complete); console through a
 	// non-blocking queue (a stuck console only drops console lines).
@@ -643,7 +645,13 @@ func main() {
 	goGuarded("auto-director", autoDirectorLoop) // auto-replay director; inert unless auto_replay enabled
 	setupTwitch()                                // title + markers; no-op unless twitch_enabled
 	setupChat()                                  // chat bridge (chat.json); off until enabled by the panel
-	setupFFmpegStream()                          // no OBS + stream_url: ffmpeg streams the ET screen
+	goGuarded("hw-detect", func() {              // GPUs + usable encoders (test encodes take a few seconds)
+		h := detectHW(false)
+		enc, _, note := currentEncoder()
+		_, why := gpuRenderPrefix()
+		log.Printf("stream: %d GPU(s) %s, encoders %v -> using %s%s; rendering: %s", len(h.GPUs), gpuNames(h), h.Encoders, enc, map[bool]string{true: " (" + note + ")"}[note != ""], why)
+	})
+	setupFFmpegStream() // no OBS + stream_url: ffmpeg streams the ET screen
 	// Every route has a hard deadline: a stuck handler answers 503 instead of
 	// holding the client (overlay.php, the panel) forever. /start, /switch and
 	// /stop legitimately take long (ET launch, OBS start, server probes).
@@ -678,6 +686,8 @@ func main() {
 	route("/chat", handleChat, fast)
 	route("/chat/say", handleChatSay, fast)
 	route("/chat/config", handleChatConfig, fast)
+	route("/stream/config", handleStreamConfig, fast)
+	route("/stream/hw", handleStreamHW, slowHandlerTimeout)
 	route("/update", handleUpdate, fast)
 	route("/alerts/test", handleAlertTest, slowHandlerTimeout)
 	route("/update/install", handleUpdateInstall, slowHandlerTimeout)

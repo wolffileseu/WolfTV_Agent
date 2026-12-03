@@ -3,15 +3,13 @@
 # /paks and writes /data/agent/config.json (token printed below). Later
 # starts: updates the client if there is a newer release, keeps the config.
 set -e
-RES="${WOLFTV_RESOLUTION:-720p}"
-case "$RES" in
-  1080p) SCREEN=1920x1080x24 ;;
-  *)     SCREEN=1280x720x24 ;;
-esac
+RES="${WOLFTV_RESOLUTION:-720p}"   # first start only; later: panel -> Stream quality
+SCREEN=3840x2160x24                 # every resolution fits; ET sits top-left
 TOKEN="${WOLFTV_TOKEN:-}"
 [ -z "$TOKEN" ] && [ -n "${WOLFTV_TOKEN_FILE:-}" ] && [ -r "$WOLFTV_TOKEN_FILE" ] && TOKEN=$(cat "$WOLFTV_TOKEN_FILE")
 wolftv-agent setup --docker --dir /data --paks /paks --resolution "$RES" --display :140 \
-  ${TWITCH_STREAM_KEY:+--stream-key "$TWITCH_STREAM_KEY"} ${TOKEN:+--token "$TOKEN"}
+  ${TWITCH_STREAM_KEY:+--stream-key "$TWITCH_STREAM_KEY"} ${WOLFTV_STREAM_URL:+--stream-url "$WOLFTV_STREAM_URL"} \
+  ${TOKEN:+--token "$TOKEN"}
 
 rm -f /tmp/.X140-lock /tmp/.X11-unix/X140
 Xvfb :140 -screen 0 "$SCREEN" -nolisten tcp &

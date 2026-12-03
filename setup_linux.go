@@ -115,8 +115,11 @@ func runSetup(args []string) int {
 	step(1, "System packages (virtual screen, software OpenGL, ffmpeg)")
 	if o.noPackages {
 		fmt.Println("skipped (-no-packages)")
-	} else if err := installPackages(o); err != nil {
-		fmt.Println("WARNING:", err)
+	} else {
+		if err := installPackages(o); err != nil {
+			fmt.Println("WARNING:", err)
+		}
+		installGPUPackages(o)
 	}
 	missing := []string{}
 	for _, b := range []string{"Xvfb", "ffmpeg"} {
@@ -200,15 +203,11 @@ func runSetup(args []string) int {
 
 	step(5, "Autostart")
 	startSh := filepath.Join(o.dir, "start.sh")
-	w, h := 1280, 720
-	if wh, ok := resolutionPresets[o.resolution]; ok {
-		w, h = wh[0], wh[1]
-	}
 	xvfb, _ := exec.LookPath("Xvfb")
 	if xvfb == "" {
 		xvfb = "Xvfb"
 	}
-	screen := fmt.Sprintf("%dx%dx24", w, h)
+	screen := headlessScreen // every resolution fits: switchable from the panel
 	_ = os.WriteFile(startSh, []byte(fmt.Sprintf(`#!/bin/sh
 # WolfTV without systemd: virtual screen + agent (restarted when it exits).
 cd %q
@@ -611,6 +610,9 @@ func headlessETArgs(home string, fps int) []string {
 	a := []string{"+set", "fs_homepath", home, "+set", "cl_wtvPort", "8790", "+set", "cl_wtvTitle", "WolfTV-1",
 		"+set", "cl_wtvDemo", "1", "+set", "cl_wtvFallback", "1", "+set", "s_initsound", "0", "+set", "db_mode", "2",
 		"+set", "r_fullscreen", "0", "+set", "com_maxfps", strconv.Itoa(fps),
+		// top-left corner of the (larger) virtual screen; ffmpeg grabs WxH from
+		// there. Not 0,0: ET treats the display origin as "undefined" and centres.
+		"+set", "r_windowLocation", "0,1,1", "+set", "r_centerWindow", "0",
 		// ET:Legacy runs preset_high.cfg on its very first start unless this is set
 		"+set", "com_recommendedSet", "1"}
 	for _, kv := range [][2]string{{"r_picmip", "2"}, {"r_texturebits", "16"}, {"r_ext_texture_filter_anisotropic", "0"},
@@ -728,14 +730,14 @@ Wants=network-online.target
 User=%s
 WorkingDirectory=%s
 Environment=DISPLAY=%s SDL_AUDIODRIVER=dummy WTV_SUPERVISOR=systemd
-ExecStart=%s config.json
+%sExecStart=%s config.json
 Restart=always
 RestartSec=2
 KillMode=process
 
 [Install]
 WantedBy=multi-user.target
-`, u.Username, agentDir, o.display, filepath.Join(agentDir, "wolftv-agent"))
+`, u.Username, agentDir, o.display, gpuGroupsLine(), filepath.Join(agentDir, "wolftv-agent"))
 	fmt.Println("systemd services: wolftv-xvfb (virtual screen", o.display+")", "and wolftv-agent, as user", u.Username)
 	if !askYes(o, "Install and start them now (needs root/sudo)?") {
 		fmt.Println("skipped")
@@ -759,4 +761,175 @@ WantedBy=multi-user.target
 	}
 	fmt.Println("running. Logs: journalctl -u wolftv-agent -f   (and", filepath.Join(agentDir, "agent.log")+")")
 	return nil
+}
+
+/* --------------------------------- GPU ----------------------------------- */
+
+// headlessScreen is the Xvfb screen: 4K, so every resolution preset fits and
+// can be switched live from the panel (ET sits in the top-left corner).
+const headlessScreen = "3840x2160x24"
+
+// gpuGroupsLine gives the agent (and so ET and ffmpeg) access to the GPU's
+// render nodes: the groups that exist on this box.
+func gpuGroupsLine() string {
+	var g []string
+	for _, n := range []string{"video", "render"} {
+		if _, err := user.LookupGroup(n); err == nil {
+			g = append(g, n)
+		}
+	}
+	if len(g) == 0 {
+		return ""
+	}
+	return "SupplementaryGroups=" + strings.Join(g, " ") + "\n"
+}
+
+// gpuPackages: hardware video encoding (VA-API) and VirtualGL (GPU rendering
+// without a monitor) for each package manager. VirtualGL is not packaged by
+// Debian/Ubuntu: those get the official .deb (vglDebURL).
+func gpuPackages(pm string, vendors map[string]bool) []string {
+	var p []string
+	switch pm {
+	case "apt-get":
+		p = append(p, "vainfo")
+		if vendors["intel"] {
+			p = append(p, "intel-media-va-driver|intel-media-va-driver-non-free|i965-va-driver")
+		}
+		if vendors["amd"] {
+			p = append(p, "mesa-va-drivers")
+		}
+	case "dnf", "yum":
+		p = append(p, "VirtualGL", "libva-utils")
+		if vendors["intel"] {
+			p = append(p, "intel-media-driver|libva-intel-media-driver")
+		}
+		if vendors["amd"] {
+			p = append(p, "mesa-va-drivers")
+		}
+	case "zypper":
+		p = append(p, "VirtualGL", "libva-utils")
+		if vendors["intel"] {
+			p = append(p, "intel-media-driver")
+		}
+		if vendors["amd"] {
+			p = append(p, "Mesa-libva")
+		}
+	case "pacman":
+		p = append(p, "virtualgl", "libva-utils")
+		if vendors["intel"] {
+			p = append(p, "intel-media-driver")
+		}
+		if vendors["amd"] {
+			p = append(p, "libva-mesa-driver")
+		}
+	}
+	return p
+}
+
+// installGPUPackages: only when the box has a real GPU. The NVIDIA driver
+// itself is not installed (distribution- and card-specific): NVENC and
+// VirtualGL use it when it is there.
+func installGPUPackages(o *setupOpts) {
+	h := &hwInfo{GPUs: listGPUs()}
+	if h.realGPU() == nil {
+		fmt.Println("No GPU found (or only a virtual one): ET renders with Mesa on the CPU, ffmpeg encodes x264. 720p is the sensible maximum.")
+		return
+	}
+	vendors := map[string]bool{}
+	for _, g := range h.GPUs {
+		vendors[g.Vendor] = true
+		fmt.Printf("GPU: %s (%s)\n", g.Name, g.Vendor)
+	}
+	if vendors["nvidia"] {
+		if _, err := exec.LookPath("nvidia-smi"); err != nil {
+			fmt.Println("NOTE: NVIDIA GPU without the NVIDIA driver -- install it (and on Docker the NVIDIA Container Toolkit), then run setup again.")
+		}
+	}
+	p := detectPlan()
+	if p == nil {
+		return
+	}
+	pkgs := gpuPackages(p.name, vendors)
+	if !askYes(o, "Install the GPU packages (VirtualGL, hardware video encoding) too?") {
+		return
+	}
+	for _, alt := range pkgs {
+		for _, name := range strings.Split(alt, "|") {
+			if runPriv(append(append([]string{}, p.install...), name)...) == nil {
+				break
+			}
+		}
+	}
+	if p.name == "apt-get" {
+		if _, err := exec.LookPath("vglrun"); err != nil {
+			if err := installVirtualGLDeb(); err != nil {
+				fmt.Println("WARNING: VirtualGL:", err, "-- ET renders on the CPU; hardware encoding still works")
+			}
+		}
+	}
+	if _, err := exec.LookPath("vglrun"); err == nil {
+		fmt.Println("VirtualGL ready: ET renders on the GPU (panel: Stream quality -> GPU rendering auto)")
+	}
+}
+
+const vglLatestURL = "https://api.github.com/repos/VirtualGL/virtualgl/releases/latest"
+
+// installVirtualGLDeb installs the official VirtualGL .deb from GitHub.
+func installVirtualGLDeb() error {
+	arch := map[string]string{"amd64": "amd64", "arm64": "arm64", "386": "i386"}[runtime.GOARCH]
+	if arch == "" {
+		return fmt.Errorf("no VirtualGL package for %s", runtime.GOARCH)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", vglLatestURL, nil)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "wolftv-agent/"+version)
+	resp, err := updateHTTP.Do(req)
+	if err != nil {
+		return err
+	}
+	var rel releaseInfo
+	err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&rel)
+	resp.Body.Close()
+	if err != nil {
+		return err
+	}
+	var asset *releaseAsset
+	for i := range rel.Assets {
+		n := rel.Assets[i].Name
+		if strings.HasPrefix(n, "virtualgl_") && strings.HasSuffix(n, "_"+arch+".deb") {
+			asset = &rel.Assets[i]
+		}
+	}
+	if asset == nil {
+		return fmt.Errorf("no %s .deb in VirtualGL %s", arch, rel.Tag)
+	}
+	req, _ = http.NewRequestWithContext(ctx, "GET", asset.URL, nil)
+	req.Header.Set("User-Agent", "wolftv-agent/"+version)
+	resp, err = updateHTTP.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("download: HTTP %d", resp.StatusCode)
+	}
+	f, err := os.CreateTemp("", "virtualgl-*.deb")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	hs := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(f, hs), io.LimitReader(resp.Body, 200<<20)); err != nil {
+		f.Close()
+		return err
+	}
+	f.Close()
+	if d := strings.TrimPrefix(asset.Digest, "sha256:"); d != "" && d != asset.Digest && d != hex.EncodeToString(hs.Sum(nil)) {
+		return fmt.Errorf("checksum mismatch for %s", asset.Name)
+	}
+	_ = os.Chmod(f.Name(), 0644)
+	fmt.Println("VirtualGL", rel.Tag, "("+asset.Name+")")
+	return runPriv("env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "--no-install-recommends", f.Name())
 }

@@ -31,7 +31,7 @@
     "db_mode",
     "2"
   ],
-  "_comment_resolution": "Stream resolution preset: 720p | 1080p | 1440p | 2160p. Translated into +set r_mode -1 / r_customwidth / r_customheight for BOTH the live and replay instance, so you don't hand-edit those. Explicit r_custom* in et_args always wins (and is logged once). Unknown value -> warns and falls back to 1080p. Omit or leave empty to drive resolution purely from et_args.",
+  "_comment_resolution": "Stream resolution preset: 480p | 540p | 720p | 900p | 1080p | 1440p | 2160p. The panel (System -> Stream quality) overrides it live (stream.json). Translated into +set r_mode -1 / r_customwidth / r_customheight for BOTH the live and replay instance, so you don't hand-edit those. Explicit r_custom* in et_args always wins (and is logged once). Unknown value -> warns and falls back to 1080p. Omit or leave empty to drive resolution purely from et_args.",
   "resolution": "1080p",
   "obs_path": "/usr/bin/obs",
   "obs_addr": "127.0.0.1:4455",
@@ -44,6 +44,9 @@
   "stream_bitrate_kbps": 3500,
   "stream_fps": 30,
   "stream_preset": "veryfast",
+  "_comment_stream_gpu": "stream_encoder: auto (best one that passes a test encode: nvenc > vaapi > qsv > amf > x264) | x264 | nvenc | vaapi | qsv | amf. gpu_render: auto | on | off -- start ET through VirtualGL (vglrun) on a real GPU, Linux only. Both, plus resolution/fps/bitrate/preset, can be changed from the panel (stream.json wins).",
+  "stream_encoder": "auto",
+  "gpu_render": "auto",
   "ffmpeg_path": "ffmpeg",
   "scene_live": "Live",
   "scene_replay": "Replay",

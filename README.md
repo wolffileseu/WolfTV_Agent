@@ -38,6 +38,7 @@ One Go binary, Windows and Linux, no runtime dependencies.
 - [Console commands](#console-commands) — type into the agent window
 - [HTTP API](#http-api)
 - [Configuration](#configuration)
+- [Stream quality and GPU](#stream-quality-and-gpu) — 480p…2160p from the panel, any GPU or none, Windows and Linux
 - [Reliability](#reliability) — hang protection, crash restart, autostart, log rotation
 - [Alerts (Discord)](#alerts-discord) · [Self-update](#self-update)
 - [Replay cinema](#replay-cinema) — two-instance model, auto-director
@@ -158,6 +159,8 @@ within `http_handler_timeout_sec` (default 10 s) or return `503`; `/start`,
 | `/exec` | POST | send a console command to the live client |
 | `/events` | GET | live feed: kills, highlights, demo segments |
 | `/scene` | GET/POST | read / switch the OBS program scene |
+| `/stream/config` | GET/POST | stream quality: resolution, fps, bitrate, encoder, x264 preset, GPU rendering — applied live, kept in `stream.json` ([details](#stream-quality-and-gpu)) |
+| `/stream/hw` | GET | detected GPUs and usable encoders; `?refresh=1` tests again (a few seconds) |
 | `/preview` | GET | JPEG screenshot of the current OBS scene |
 | `/log` | GET | tail the agent log (`?lines=N`, max 2000) |
 | `/reload` | POST | re-read `config.json` live |
@@ -217,7 +220,7 @@ most important keys:
 | `listen` | `0.0.0.0:8788` | HTTP address |
 | `token` | — | bearer token, ≥ 16 chars (use 32+) |
 | `et_path`, `et_exe_name`, `et_args` | — / `wolftv.exe` | ET binary and launch args; pin every cvar the live instance depends on in `et_args` |
-| `resolution` | — | `720p` / `1080p` / `1440p` / `2160p`, see below |
+| `resolution` | — | `480p` / `540p` / `720p` / `900p` / `1080p` / `1440p` / `2160p`, see below; the panel overrides it |
 | `obs_addr`, `obs_password`, `obs_path` | `localhost:4455` | obs-websocket; `obs_path` lets the agent launch OBS |
 | `obs_enabled` | `true` | `false` = run without OBS (headless server, see below): scene cuts skipped, `/scene` and `/preview` answer 409; with `stream_url` the agent streams with ffmpeg; needs a restart |
 | `scene_live`, `scene_replay`, `scene_standby` | `Live` | OBS scene names |
@@ -243,14 +246,71 @@ Set `"resolution"` to a preset instead of hand-editing `r_mode` /
 
 | preset | pixels |
 |---|---|
+| `480p` | 854×480 |
+| `540p` | 960×540 |
 | `720p` | 1280×720 |
+| `900p` | 1600×900 |
 | `1080p` | 1920×1080 |
 | `1440p` | 2560×1440 |
 | `2160p` | 3840×2160 |
 
 Applied to **both** the live and the replay instance. Explicit `r_custom*` in
 `et_args` wins (logged once); an unknown value warns and falls back to `1080p`;
-empty leaves resolution to `et_args`.
+empty leaves resolution to `et_args`. The panel (*System → Stream quality*)
+changes it live — see [Stream quality and GPU](#stream-quality-and-gpu).
+
+## Stream quality and GPU
+
+One setting for every machine: with or without a graphics card, NVIDIA, Intel
+(also an iGPU passed into a Proxmox VM) or AMD, Windows or Linux. The panel's
+**System → Stream quality** card (or `POST /stream/config`) sets:
+
+| setting | values | applied |
+|---|---|---|
+| resolution | `480p` `540p` `720p` `900p` `1080p` `1440p` `2160p` | live: ET gets the new size and a `vid_restart`; the agent's ffmpeg restarts; OBS gets the new canvas/output size |
+| fps | 10–60 | live (ffmpeg restart; OBS video settings) |
+| bitrate | 300–50000 kbit/s | live (ffmpeg); in OBS set it under Settings → Output |
+| encoder | `auto`, `x264` (CPU), `nvenc` (NVIDIA), `vaapi` (Intel/AMD on Linux), `qsv` (Intel QuickSync on Windows), `amf` (AMD on Windows) | live (ffmpeg) |
+| x264 preset | `ultrafast` … `medium` | live (ffmpeg, CPU encoder only) |
+| GPU rendering | `auto`, `on`, `off` (Linux) | next ET start |
+
+The values are kept in **`stream.json`** next to `config.json` and win over
+`resolution` / `stream_*` / `stream_encoder` / `gpu_render` there.
+
+**`auto` is tested, not guessed.** At start the agent lists the GPUs (Linux:
+`/sys/class/drm`, NVIDIA via `nvidia-smi`; Windows: WMI) and lets ffmpeg
+encode a few frames with each candidate encoder. `auto` takes the best one
+that worked (NVENC → VA-API → QuickSync → AMF → x264); a chosen encoder that
+does not work here falls back to x264 with a note in the log and the panel.
+*Detect hardware again* re-runs the tests after adding a GPU or drivers.
+
+**GPU rendering on a headless Linux box.** ET draws into Xvfb, which only
+has software OpenGL. When a real GPU and VirtualGL are present (`gpu_render:
+auto`), ET is started through `vglrun -d /dev/dri/cardN` (EGL — no X server
+on the GPU, no monitor, no dummy plug): ET renders on the GPU, the frames land
+in Xvfb, ffmpeg grabs them and encodes on the GPU too. `wolftv-agent setup`
+installs VirtualGL and the VA-API drivers when it finds a GPU; the Docker
+image has them. The NVIDIA driver itself is yours to install.
+
+| machine | ET renders on | encoder (`auto`) | expected (only the CPU row is measured) |
+|---|---|---|---|
+| no GPU, 4 cores | CPU (Mesa llvmpipe) | x264 | 720p30 ([measured](#how-much-cpu--measured)) |
+| Intel iGPU (Linux / Proxmox VM with GVT-g, SR-IOV or passthrough) | GPU (VirtualGL) | VA-API | 1080p60 |
+| AMD GPU / APU (Linux) | GPU (VirtualGL) | VA-API | 1080p60 |
+| NVIDIA (Linux, driver installed) | GPU (VirtualGL, EGL) | NVENC | 1440p60 |
+| Windows, any GPU | the desktop's driver | OBS's encoder, or ffmpeg NVENC / QuickSync / AMF | what the card does |
+
+**Windows without OBS.** `obs_enabled: false` plus `stream_url` works on
+Windows too: ffmpeg (`ffmpeg_path`) grabs the ET window by its title
+(`cl_wtvTitle`, gdigrab) and encodes with the chosen encoder. A Windows VM
+needs a display (a virtual display driver, not an RDP session) for ET to
+render.
+
+**Proxmox.** Intel iGPU into a VM: GVT-g (up to 10th gen, `i915.enable_gvt=1`),
+SR-IOV (11th gen+) or full PCI passthrough; then `/dev/dri/renderD128`
+appears in the VM and `setup` picks it up. Docker: pass `/dev/dri`
+(Intel/AMD) or the NVIDIA GPU (NVIDIA Container Toolkit) — see the comments in
+`docker-compose.yml`.
 
 ### Live reconfiguration — `/reload`
 
@@ -340,6 +400,8 @@ It asks a few questions (every one has a flag, `-yes` takes the defaults) and
 
 1. installs **Xvfb, Mesa (software OpenGL), ffmpeg** with the distro's package
    manager — apt, dnf, yum, zypper, pacman or apk (sudo, asked first);
+   With a GPU it also installs **VirtualGL** and the **VA-API** drivers
+   ([GPU](#stream-quality-and-gpu));
 2. downloads the **latest WolfTV client** for the CPU (x86_64, aarch64,
    i386), checks it, unpacks it and runs its `wolftv-setup.sh` for the client
    libraries;
@@ -348,7 +410,9 @@ It asks a few questions (every one has a flag, `-yes` takes the defaults) and
 4. writes **`config.json`** (random token, `obs_enabled: false`, your
    Twitch stream key, 720p, CPU-friendly ET settings) — an existing one is
    never touched;
-5. installs and starts **systemd services** `wolftv-xvfb` and `wolftv-agent`
+5. installs and starts **systemd services** `wolftv-xvfb` (a 3840×2160
+   virtual screen, so every resolution can be chosen later) and `wolftv-agent`
+   (in the `video`/`render` groups for the GPU)
    (`KillMode=process`: restarting or updating the agent leaves ET and ffmpeg
    running, the new agent adopts both). Without systemd it writes `start.sh`.
 
@@ -358,14 +422,17 @@ Tumbleweed. Alpine (musl) gets `gcompat`, but use Docker there. ffmpeg on
 RHEL/Alma/Rocky needs RPM Fusion.
 
 Flags: `-dir` (default `/opt/wolftv` as root, `~/wolftv` otherwise), `-paks`,
-`-resolution 720p|1080p`, `-stream-key`, `-stream-url`, `-display`, `-listen`,
+`-resolution 480p…2160p`, `-stream-key`, `-stream-url`, `-token`, `-display`, `-listen`,
 `-yes`, `-no-packages`, `-no-service`, `-no-client-download`, `-docker`.
 
 ### Docker
 
 [`deploy/docker/`](deploy/docker) has a Dockerfile (Debian, Xvfb, Mesa,
-ffmpeg, the latest agent release verified against `SHA256SUMS`) and a
-compose file:
+VirtualGL, VA-API drivers, ffmpeg, the latest agent release verified against
+`SHA256SUMS`) and a compose file. The **complete package** — camera, web
+panel and database in one compose file — is in the guide repository:
+[wolffileseu/WolfTV `docker/`](https://github.com/wolffileseu/WolfTV/tree/main/docker).
+Camera only:
 
 ```sh
 cd deploy/docker
@@ -378,7 +445,9 @@ docker compose logs | grep token     # agent token for the panel
 The first start downloads the client into `./data` and writes
 `./data/agent/config.json`; later starts update the client when there is a
 newer release and keep the config. Agent updates (`update install`) land in
-the volume too.
+the volume too. Environment: `WOLFTV_RESOLUTION` (first start),
+`TWITCH_STREAM_KEY` or `WOLFTV_STREAM_URL`, `WOLFTV_TOKEN` /
+`WOLFTV_TOKEN_FILE`.
 
 ### How much CPU — measured
 
@@ -391,8 +460,8 @@ llvmpipe), real client, spectating:
 | 720p | — | 30 fps | **26–28 fps, stream 30 fps**, ~2.9 cores, ~800 MB RAM |
 
 So: **720p works on 4 vCPU, 1080p does not** without a GPU. A VPS vCPU is
-often slower than a desktop core — expect a little less. For 1080p use a
-machine with a graphics card (Windows + OBS, as in the guide).
+often slower than a desktop core — expect a little less. For 1080p give the
+box a GPU (an iGPU is enough) — see [Stream quality and GPU](#stream-quality-and-gpu).
 
 ### Streaming without OBS — keys
 
@@ -403,11 +472,17 @@ machine with a graphics card (Windows + OBS, as in the guide).
 | `stream_bitrate_kbps` | `3500` | video bitrate (6000 for 1080p) |
 | `stream_fps` | `30` | stream frame rate |
 | `stream_preset` | `veryfast` | x264 preset (`superfast`/`ultrafast` = less CPU, worse picture) |
+| `stream_encoder` | `auto` | `x264` `nvenc` `vaapi` `qsv` `amf` — see [GPU](#stream-quality-and-gpu) |
+| `gpu_render` | `auto` | ET through VirtualGL on a real GPU (Linux): `auto` / `on` / `off` |
 | `ffmpeg_path` | `ffmpeg` | |
 
+All of them except `stream_url` can be changed live from the panel
+(`stream.json`).
+
 `/start` starts ET and the stream, `/stop` ends both; ffmpeg is restarted if
-it drops (`/status` → `stream`). The agent screen is `$DISPLAY`; ET's window
-must sit at 0,0 of it (it does under Xvfb). Agent restarts under systemd or
+it drops (`/status` → `stream`). The agent screen is `$DISPLAY`; ffmpeg grabs
+the stream size from ET's window position (`r_windowLocation` in `et_args`,
+setup writes `0,1,1` — top-left of the larger virtual screen; without it 0,0). Agent restarts under systemd or
 Docker set `WTV_SUPERVISOR`: the agent exits and the supervisor starts the
 next one, instead of spawning it itself.
 
@@ -497,6 +572,7 @@ All next to the binary / `config.json`, all git-ignored:
 | `live-state.json` | server pool / password / overlay for re-adoption (0600) |
 | `director.json` | auto-director settings changed via the API |
 | `chat.json` | chat bridge settings changed via the panel |
+| `stream.json` | stream quality set in the panel (resolution, fps, bitrate, encoder, GPU rendering) |
 | `twitch-auth.json` | Twitch app + token from *Connect with Twitch* / `twitch login` (0600) |
 | `crash-<ts>.log` | one per panic |
 | `hang-<ts>.log` | goroutine dump of a liveness stall |

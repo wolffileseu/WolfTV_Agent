@@ -73,6 +73,8 @@ func configChanges(old, next Config) (changed, needsRestart []string) {
 	rst("stream_bitrate_kbps", old.StreamBitrateKbps != next.StreamBitrateKbps)
 	rst("stream_fps", old.StreamFPS != next.StreamFPS)
 	rst("stream_preset", old.StreamPreset != next.StreamPreset)
+	rst("stream_encoder", old.StreamEncoder != next.StreamEncoder)
+	rst("gpu_render", old.GPURender != next.GPURender)
 	rst("ffmpeg_path", old.FFmpegPath != next.FFmpegPath)
 	hot("obs_addr", old.ObsAddr != next.ObsAddr)
 	hot("obs_password", old.ObsPassword != next.ObsPassword)
@@ -216,6 +218,7 @@ func reloadConfig() (changed, needsRestart []string, err error) {
 	if perr != nil {
 		return nil, nil, perr
 	}
+	applyStreamOverlay(&next) // the panel's stream.json is not a config.json change
 	changed, needsRestart = configChanges(cfg, next)
 	applyLiveConfig(&next)
 	return changed, needsRestart, nil

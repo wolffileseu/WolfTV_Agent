@@ -11,6 +11,15 @@ services:
       - ./data:/data         # client, config.json, logs (created on the first start)
       - ./paks:/paks:ro      # put pak0.pk3 pak1.pk3 pak2.pk3 from the original ET here
     environment:
-      WOLFTV_RESOLUTION: "720p"   # 720p recommended without a GPU
+      WOLFTV_RESOLUTION: "720p"   # first start; later in the panel (System -> Stream quality). 720p without a GPU
       TWITCH_STREAM_KEY: ""       # used only when config.json is created; later: edit data/agent/config.json
     shm_size: "256m"
+    # Intel / AMD GPU (ET renders on it, VA-API encodes): uncomment
+    # devices:
+    #   - /dev/dri:/dev/dri
+    # NVIDIA GPU (needs the NVIDIA Container Toolkit): uncomment
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - capabilities: [gpu]

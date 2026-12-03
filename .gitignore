@@ -16,6 +16,8 @@ director.json
 director.json.tmp
 chat.json
 chat.json.tmp
+stream.json
+stream.json.tmp
 live-state.json
 live-state.json.tmp
 crash.txt

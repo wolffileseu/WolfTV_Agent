@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"log"
 	"math/rand"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -22,7 +21,7 @@ func (in *instance) spawn(args []string) error {
 	in.mu.Unlock()
 	ensureSingleET(in)
 	in.mu.Lock()
-	cmd := exec.Command(cfg.EtPath, args...)
+	cmd := etCommand(args) // through vglrun when ET renders on the GPU
 	cmd.Dir = filepath.Dir(cfg.EtPath)
 	if err := cmd.Start(); err != nil {
 		return err

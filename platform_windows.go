@@ -10,6 +10,7 @@ import (
 	"encoding/csv"
 	"fmt"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"syscall"
@@ -265,4 +266,51 @@ func pidsByName(exeName string) []int {
 		}
 	}
 	return pids
+}
+
+type procCmd struct {
+	pid  int
+	args []string // [exe, whole command line]
+}
+
+// processCmdlines lists processes whose image name contains name, with their
+// command line (WMI).
+func processCmdlines(name string) []procCmd {
+	b, _ := runBounded(15*time.Second, "powershell", "-NoProfile", "-NonInteractive", "-Command",
+		"Get-CimInstance Win32_Process -Filter \"Name like '%"+strings.ReplaceAll(name, "'", "")+"%'\" | ForEach-Object { \"$($_.ProcessId)`t$($_.Name)`t$($_.CommandLine)\" }")
+	var out []procCmd
+	for _, l := range strings.Split(strings.ReplaceAll(string(b), "\r", ""), "\n") {
+		f := strings.SplitN(l, "\t", 3)
+		if len(f) < 3 {
+			continue
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(f[0]))
+		if err != nil || pid == os.Getpid() {
+			continue
+		}
+		out = append(out, procCmd{pid, []string{f[1], f[2]}})
+	}
+	return out
+}
+
+func pidAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	const processQueryLimitedInformation = 0x1000
+	h, err := syscall.OpenProcess(processQueryLimitedInformation, false, uint32(pid))
+	if err != nil {
+		return false
+	}
+	defer syscall.CloseHandle(h)
+	var code uint32
+	if err := syscall.GetExitCodeProcess(h, &code); err != nil {
+		return false
+	}
+	return code == 259 // STILL_ACTIVE
+}
+
+// hideWindow: no console window for ffmpeg.
+func hideWindow(c *exec.Cmd) {
+	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000} // CREATE_NO_WINDOW
 }
