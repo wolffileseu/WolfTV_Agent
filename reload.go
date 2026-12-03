@@ -182,6 +182,13 @@ func applyLiveConfig(n *Config) {
 	cfg.RotatePK3Clear = n.RotatePK3Clear
 	cfg.RotatePK3Homepath = n.RotatePK3Homepath
 	cfg.RotatePK3Rules = n.RotatePK3Rules
+	cfg.AlertWebhookURL = n.AlertWebhookURL
+	cfg.AlertName = n.AlertName
+	cfg.AlertCooldownSec = n.AlertCooldownSec
+	cfg.AlertGraceSec = n.AlertGraceSec
+	cfg.AlertDailySummary = n.AlertDailySummary
+	cfg.UpdateMode = n.UpdateMode
+	cfg.UpdateCheckHours = n.UpdateCheckHours
 
 	// side-effect: the disk monitor captured its path at startup, so nudge it.
 	if sysmon != nil {

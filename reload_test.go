@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -134,5 +135,52 @@ func TestReloadConfigRejectsBadFile(t *testing.T) {
 	}
 	if cfg.DirMinSec != 120 {
 		t.Error("running config must be kept when validation fails")
+	}
+}
+
+// fillNonZero sets every exported field of v to a non-zero value, so a test can
+// see whether a field was copied.
+func fillNonZero(t *testing.T, v reflect.Value) {
+	for i := 0; i < v.NumField(); i++ {
+		f := v.Field(i)
+		if !f.CanSet() {
+			continue
+		}
+		switch f.Kind() {
+		case reflect.String:
+			f.SetString("x" + v.Type().Field(i).Name)
+		case reflect.Bool:
+			f.SetBool(true)
+		case reflect.Int, reflect.Int64, reflect.Int32:
+			f.SetInt(int64(1000 + i))
+		case reflect.Float64, reflect.Float32:
+			f.SetFloat(float64(1000 + i))
+		case reflect.Slice:
+			s := reflect.MakeSlice(f.Type(), 1, 1)
+			if s.Index(0).Kind() == reflect.Struct {
+				fillNonZero(t, s.Index(0))
+			} else if s.Index(0).Kind() == reflect.String {
+				s.Index(0).SetString("y")
+			}
+			f.Set(s)
+		case reflect.Struct:
+			fillNonZero(t, f)
+		default:
+			t.Logf("fillNonZero: field %s kind %s left zero", v.Type().Field(i).Name, f.Kind())
+		}
+	}
+}
+
+// Every key /reload reports as applied live must really reach the running cfg.
+func TestReloadAppliesEveryHotKey(t *testing.T) {
+	saved := cfg
+	defer func() { cfg = saved }()
+	cfg = Config{}
+	var next Config
+	fillNonZero(t, reflect.ValueOf(&next).Elem())
+	applyLiveConfig(&next)
+	changed, _ := configChanges(cfg, next)
+	if len(changed) != 0 {
+		t.Fatalf("reported as applied live but not copied by applyLiveConfig: %v", changed)
 	}
 }

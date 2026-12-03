@@ -255,7 +255,8 @@ still needs a restart:
 
 - **Applied live:** director timings, audio thresholds, scene names, OBS
   settings, watchdog and pipe timeouts, replay window defaults, Twitch title,
-  pk3 rules, disk path.
+  pk3 rules, disk path, Discord alert settings (`alert_*`), `update_mode`,
+  `update_check_hours`.
 - **Needs a restart:** `listen`, `token`, `pipe_addr`, `replay_pipe_addr`,
   `et_path`, `et_exe_name`, `et_args`, `live_homepath`, `replay_enabled`,
   `resolution`, `log_file`, `log_max_mb`, `log_keep`,
