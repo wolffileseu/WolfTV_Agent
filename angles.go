@@ -316,12 +316,18 @@ func angleName(k int) string {
 // buildAngleArgs: angle k's ET args, derived from the live args like the
 // replay instance's (same homepath and pk3s, own profile, pipe and window, no
 // sound, no demo recording), connected to the live instance's server.
-func buildAngleArgs(k int, server, password string, at image.Point, placeWindow bool) []string {
+func buildAngleArgs(k int, server, password string, at image.Point, placeWindow, sharedHome bool) []string {
 	out := withResolution(cfg.EtArgs, cfg.Resolution)
 	out = stripArg(out, "+connect")
-	// own homepath: own etkey (Legacy servers refuse a second client with the
-	// same one), the live pk3s linked in (prepareAngleHome)
-	out = setArg(out, "fs_homepath", angleHomepath(k))
+	// ET:Legacy servers refuse a second client with the same etkey. WolfTV
+	// 1.5+ (cap "etkey") reads its own key file from the shared live homepath
+	// (no copies at all); older clients get an own homepath with the live
+	// pk3s linked in (prepareAngleHome).
+	if sharedHome {
+		out = setArg(out, "cl_wtvEtkey", fmt.Sprintf("etkey-a%d", k))
+	} else {
+		out = setArg(out, "fs_homepath", angleHomepath(k))
+	}
 	_, port, _ := net.SplitHostPort(anglePipeAddr(k))
 	out = setArg(out, "cl_wtvPort", port)
 	out = setArg(out, "cl_wtvTitle", angleTitle(k))
@@ -669,10 +675,13 @@ func angleLoop() {
 				if k-1 < len(cells) {
 					at = cells[k-1]
 				}
-				if err := prepareAngleHome(k); err != nil {
-					log.Printf("angles: angle %d homepath: %v", k, err)
+				shared := liveHasEtkeyCap()
+				if !shared {
+					if err := prepareAngleHome(k); err != nil {
+						log.Printf("angles: angle %d homepath: %v", k, err)
+					}
 				}
-				args := buildAngleArgs(k, server, pw, at, placeWindow)
+				args := buildAngleArgs(k, server, pw, at, placeWindow, shared)
 				in.pipeUp, in.pipeCaps, in.tele = false, nil, Telemetry{}
 				in.specSent, in.activeSince = false, time.Time{}
 				in.desired = true
@@ -1074,7 +1083,15 @@ func handleAnglesConfig(w http.ResponseWriter, r *http.Request) {
 
 /* ------------------------------ angle homepaths ----------------------------- */
 
-// angleHomepath: angle k's own ET homepath next to config.json. ET:Legacy
+// liveHasEtkeyCap: the live client (same binary as the angles) can use its
+// own etkey file per instance (WolfTV 1.5+).
+func liveHasEtkeyCap() bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.pipeCaps["etkey"]
+}
+
+// angleHomepath: angle k's own ET homepath (clients before WolfTV 1.5) next to config.json. ET:Legacy
 // servers refuse a client whose etkey (in the homepath) is already on the
 // server, so the angles cannot share the live homepath like the replay ET.
 func angleHomepath(k int) string {

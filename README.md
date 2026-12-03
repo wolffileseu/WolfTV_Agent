@@ -718,7 +718,7 @@ All next to the binary / `config.json`, all git-ignored:
 | `twitch-auth.json` | Twitch app + token from *Connect with Twitch* / `twitch login` (0600) |
 | `clips.json` | automatic clip settings and the last 100 clips |
 | `angles.json` | camera angle settings from the panel |
-| `angles/a2` … | the angle ETs' own homepaths (own etkey; the live pk3s hard-linked in) |
+| `angles/a2` … | only with WolfTV clients before 1.5: the angle ETs' own homepaths (own etkey; the live pk3s hard-linked in) |
 | `backup-before-restore-<ts>.tar.gz` | the settings files a restore replaced (0600) |
 | `crash-<ts>.log` | one per panic |
 | `hang-<ts>.log` | goroutine dump of a liveness stall |
@@ -805,9 +805,12 @@ applied live.
   the picture-in-picture one onto a second place. With a 4K screen that is 9
   places at 720p, 4 at 1080p. Windows without OBS: not supported (ffmpeg
   records one window).
-- Each angle has its **own homepath** (`angles/a<k>` next to `config.json`):
-  ET:Legacy servers refuse a second client with the same etkey. The pk3s of
-  the live homepath are hard-linked in, so nothing is downloaded twice.
+- ET:Legacy servers refuse a second client with the same **etkey**. With
+  WolfTV client **1.5+** (hello cap `etkey`) every angle runs from the live
+  homepath with its own key file (`+set cl_wtvEtkey etkey-a2` → `etmain/etkey-a2`):
+  no extra folders, no extra disk space. With older clients each angle gets
+  its own homepath (`angles/a<k>` next to `config.json`) with the live pk3s
+  hard-linked in; after updating the client that folder can be deleted.
 - Only angle 1 has sound and records demos. Angles never write chat or
   events. Every angle takes a player slot on the server and costs about as
   much CPU/GPU as the live ET.
