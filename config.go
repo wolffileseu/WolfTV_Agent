@@ -45,6 +45,11 @@ type Config struct {
 	SceneLive    string `json:"scene_live"`    // main scene (default "Live")
 	SceneReplay  string `json:"scene_replay"`  // replay scene, "" = replay cut disabled
 	SceneStandby string `json:"scene_standby"` // standby/idle scene, "" = disabled
+	// Camera angles (angles.json, panel): OBS scenes for angle 2..4 (default
+	// "<scene_live> 2" ...), and the first pipe port of the extra angle ETs
+	// (0 = pipe_addr's port + 10).
+	SceneAngles   []string `json:"scene_angles"`
+	AnglePipeBase int      `json:"angle_pipe_base"`
 
 	// pipeline to the modified ET client (cl_wtvPort)
 	PipeAddr string `json:"pipe_addr"` // "127.0.0.1:8790", "" = pipeline off

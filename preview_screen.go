@@ -12,11 +12,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -111,3 +113,43 @@ func writeJPEG(w http.ResponseWriter, b []byte) {
 	w.WriteHeader(200)
 	_, _ = w.Write(b)
 }
+
+// anglePreview grabs one frame of a camera angle that is not on air: its
+// window sits on its own place of the X screen (angles.go). One at a time.
+func anglePreview(w http.ResponseWriter, r *http.Request, k int) {
+	ang.Lock()
+	p, ok := ang.pos[k]
+	ang.Unlock()
+	if !ok || runtime.GOOS != "linux" {
+		writeJSON(w, 409, map[string]string{"error": fmt.Sprintf("angle %d has no place on the screen (not running?)", k)})
+		return
+	}
+	width := 480
+	if v, err := strconv.Atoi(r.URL.Query().Get("width")); err == nil && v >= 160 && v <= 1920 {
+		width = v
+	}
+	W, H := streamSize()
+	args := previewArgs(ffOpts{Display: os.Getenv("DISPLAY"), X: p.X, Y: p.Y, W: W, H: H}, width)
+	path := cfg.FFmpegPath
+	if path == "" {
+		path = "ffmpeg"
+	}
+	anglePrevMu.Lock()
+	defer anglePrevMu.Unlock()
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	c := exec.CommandContext(ctx, path, args...)
+	var out, errb bytes.Buffer
+	c.Stdout, c.Stderr = &out, &errb
+	if err := c.Run(); err != nil || out.Len() == 0 {
+		msg := errb.String()
+		if len(msg) > 300 {
+			msg = msg[len(msg)-300:]
+		}
+		writeJSON(w, 502, map[string]string{"error": "angle preview failed: " + strings.TrimSpace(msg)})
+		return
+	}
+	writeJPEG(w, out.Bytes())
+}
+
+var anglePrevMu sync.Mutex

@@ -399,18 +399,32 @@ func screenStatus() map[string]any {
 
 // screenLoop keeps the right picture on air and the overlay texts current.
 // X calls never run under st.mu.
+var screenKick = make(chan struct{}, 1)
+
+// kickScreen makes the screen loop act now (an angle cut) instead of within 400 ms.
+func kickScreen() {
+	select {
+	case screenKick <- struct{}{}:
+	default:
+	}
+}
+
 func screenLoop() {
 	lastErr := ""
 	liveWin, replayWin := false, false
 	for {
-		time.Sleep(400 * time.Millisecond)
+		select {
+		case <-screenKick:
+		case <-time.After(400 * time.Millisecond):
+		}
 		if obsOn() || !ffmpegStreamOn() {
 			continue
 		}
 		st.mu.Lock()
 		broadcasting := st.desired
-		tele := st.tele
 		st.mu.Unlock()
+		tele := programTele() // the camera angle on air
+		prog, pip, nAngles, _ := angleView()
 		screen.Lock()
 		want := screen.want
 		if want == "" {
@@ -450,12 +464,27 @@ func screenLoop() {
 		if screenSupported {
 			w, h := streamSize()
 			x, y := etWindowOffset(cfg.EtArgs)
-			lt := argValue(cfg.EtArgs, "cl_wtvTitle")
-			if lt == "" {
-				lt = "WolfTV-1"
-			}
+			lt := angleTitle(prog)
 			var err error
-			liveWin, replayWin, err = screenShow(os.Getenv("DISPLAY"), target, lt, cfg.ReplayTitle, image.Rect(x, y, x+w, y+h))
+			if nAngles > 1 {
+				// every angle on its own place; the one on air on the recorded rectangle
+				pos := angleWindowPositions(angleCellsNow(), nAngles, prog, pip)
+				at := map[string]image.Point{}
+				for k, p := range pos {
+					at[angleTitle(k)] = p
+				}
+				err = screenPlace(os.Getenv("DISPLAY"), at)
+				ang.Lock()
+				ang.pos = pos
+				ang.Unlock()
+			} else {
+				ang.Lock()
+				ang.pos = nil
+				ang.Unlock()
+			}
+			if err == nil {
+				liveWin, replayWin, err = screenShow(os.Getenv("DISPLAY"), target, lt, cfg.ReplayTitle, image.Rect(x, y, x+w, y+h))
+			}
 			e := ""
 			if err != nil {
 				e = err.Error()

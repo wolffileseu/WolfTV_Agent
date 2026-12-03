@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/base64"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/andreykaipov/goobs/api/requests/sources"
@@ -17,8 +18,13 @@ func handlePreview(w http.ResponseWriter, r *http.Request) {
 	if !auth(w, r) {
 		return
 	}
+	angle, _ := strconv.Atoi(r.URL.Query().Get("angle"))
 	obs, err := obsClient()
 	if err == errOBSOff {
+		if angle > 0 && angle != angleProgram() {
+			anglePreview(w, r, angle) // a camera angle that is not on air
+			return
+		}
 		screenPreview(w, r) // no OBS: a still of the agent's own picture
 		return
 	}
@@ -29,6 +35,9 @@ func handlePreview(w http.ResponseWriter, r *http.Request) {
 	defer obs.Disconnect()
 
 	scene := currentScene()
+	if angle > 0 && angle <= anglesCount() {
+		scene = angleScene(angle) // one camera angle's scene, on air or not
+	}
 	if scene == "" {
 		writeJSON(w, 503, map[string]string{"error": "no current OBS scene"})
 		return

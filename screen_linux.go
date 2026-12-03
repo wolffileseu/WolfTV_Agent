@@ -14,6 +14,7 @@ package main
 import (
 	"fmt"
 	"image"
+	"os"
 	"sync"
 
 	"github.com/jezek/xgb"
@@ -30,6 +31,7 @@ type xScreen struct {
 	maxReq  int
 	lsb     bool
 	nameAt  xproto.Atom // _NET_WM_NAME
+	sw, sh  int         // screen size
 
 	standby     xproto.Window
 	standbyPix  xproto.Pixmap
@@ -51,6 +53,7 @@ func (s *xScreen) connect(display string) error {
 	setup := xproto.Setup(c)
 	scr := setup.DefaultScreen(c)
 	s.conn, s.display, s.root = c, display, scr.Root
+	s.sw, s.sh = int(scr.WidthInPixels), int(scr.HeightInPixels)
 	s.depth, s.visual = scr.RootDepth, scr.RootVisual
 	s.maxReq = int(setup.MaximumRequestLength) * 4
 	s.lsb = setup.ImageByteOrder == xproto.ImageOrderLSBFirst
@@ -227,6 +230,49 @@ func (s *xScreen) show(display, target, liveTitle, replayTitle string, rect imag
 
 func screenShow(display, target, liveTitle, replayTitle string, rect image.Rectangle) (bool, bool, error) {
 	return xs.show(display, target, liveTitle, replayTitle, rect)
+}
+
+// place moves the windows named in at to their positions (camera angles).
+// Xvfb has no window manager: a top-level window's position is what we set.
+func (s *xScreen) place(display string, at map[string]image.Point) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.connect(display); err != nil {
+		return err
+	}
+	ws, names, err := s.stack()
+	if err != nil {
+		s.reset()
+		return err
+	}
+	for i, n := range names {
+		p, ok := at[n]
+		if !ok {
+			continue
+		}
+		g, err := xproto.GetGeometry(s.conn, xproto.Drawable(ws[i])).Reply()
+		if err != nil || (int(g.X) == p.X && int(g.Y) == p.Y) {
+			continue
+		}
+		if err := xproto.ConfigureWindowChecked(s.conn, ws[i], xproto.ConfigWindowX|xproto.ConfigWindowY,
+			[]uint32{uint32(int32(p.X)), uint32(int32(p.Y))}).Check(); err != nil {
+			s.reset()
+			return err
+		}
+	}
+	return nil
+}
+
+func screenPlace(display string, at map[string]image.Point) error { return xs.place(display, at) }
+
+// screenSize: the X screen's size (0, 0 before the first connection).
+func screenSize() (int, int) {
+	xs.mu.Lock()
+	defer xs.mu.Unlock()
+	if xs.conn == nil && os.Getenv("DISPLAY") != "" {
+		_ = xs.connect(os.Getenv("DISPLAY"))
+	}
+	return xs.sw, xs.sh
 }
 
 const screenSupported = true

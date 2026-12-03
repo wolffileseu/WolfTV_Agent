@@ -41,6 +41,7 @@ One Go binary, Windows and Linux, no runtime dependencies.
 - [Stream quality and GPU](#stream-quality-and-gpu) — 480p…2160p from the panel, any GPU or none, Windows and Linux
 - [Reliability](#reliability) — hang protection, crash restart, autostart, log rotation
 - [Alerts (Discord)](#alerts-discord) · [Self-update](#self-update)
+- [Camera angles](#camera-angles) — 2–4 cameras on the same server, hard cuts, picture in picture
 - [Replay cinema](#replay-cinema) — two-instance model, auto-director
 - [PK3 cleanup on rotation](#pk3-cleanup-on-rotation)
 - [Twitch integration](#twitch-integration) · [Chat bridge](#chat-bridge) — game ⇄ panel ⇄ Twitch chat
@@ -54,6 +55,10 @@ One Go binary, Windows and Linux, no runtime dependencies.
   OBS stream and cuts scenes.
 - **Auto-director** — follows the player with the most recent-kill *heat*, so
   the camera is already on whoever makes the next multikill; humans win ties.
+- **Camera angles** — up to four cameras on the same server for one
+  broadcast; the director hard-cuts to the camera that already follows the
+  action, the others wait on the next-hottest players; picture in picture
+  with the agent's own stream.
 - **Replay cinema** — a second, non-streaming ET instance plays the recorded
   demo around a highlight in slow motion while the live instance keeps
   streaming; optionally fully automatic, cut on a lull like a sports broadcast.
@@ -169,11 +174,13 @@ within `http_handler_timeout_sec` (default 10 s) or return `503`; `/start`,
 | `/scene` | GET/POST | read / switch the OBS program scene; without OBS the agent's own live / replay / standby picture |
 | `/stream/config` | GET/POST | stream quality: resolution, fps, bitrate, encoder, x264 preset, GPU rendering — applied live, kept in `stream.json` ([details](#stream-quality-and-gpu)) |
 | `/stream/hw` | GET | detected GPUs and usable encoders; `?refresh=1` tests again (a few seconds) |
-| `/preview` | GET | JPEG still of what is on air (`?width=`, default 960): the OBS program scene, or without OBS the agent's own picture with overlay |
+| `/preview` | GET | JPEG still of what is on air (`?width=`, default 960): the OBS program scene, or without OBS the agent's own picture with overlay; `?angle=k` one camera angle (OBS: its scene) |
 | `/stream/target` | GET/POST | where the stream goes: Twitch / YouTube / Kick / any RTMP(S) server + stream key, set from the panel ([details](#stream-target-from-the-panel)) |
 | `/log` | GET | tail the agent log (`?lines=N`, max 2000) |
 | `/reload` | POST | re-read `config.json` live |
 | `/restart` | POST | re-exec the agent; the live ET keeps running |
+| `/angles` | GET/POST | camera angles: status; POST `{"program":k}` cuts angle k on air, `{"pip":k}` (0 = off) picture in picture, `{"angle":k,"slot":n}` points angle k at a player ([details](#camera-angles)) |
+| `/angles/config` | GET/POST | number of angles, director cuts, picture in picture (corner, size) — kept in `angles.json` |
 | `/backup` | GET | tar.gz of the settings files (see [Backup and restore](#backup-and-restore)) |
 | `/backup/restore` | POST | body: such a tar.gz; writes the files back and restarts; `?config=0` leaves `config.json` alone |
 | `/replay/segments` | GET | recorded demo segments + their highlights |
@@ -237,6 +244,8 @@ most important keys:
 | `obs_addr`, `obs_password`, `obs_path` | `localhost:4455` | obs-websocket; `obs_path` lets the agent launch OBS |
 | `obs_enabled` | `true` | `false` = run without OBS (headless server, see below): when the agent streams it switches the picture itself, `/preview` grabs the agent's own picture; with `stream_url` the agent streams with ffmpeg; needs a restart |
 | `scene_live`, `scene_replay`, `scene_standby` | `Live` | OBS scene names |
+| `scene_angles` | `Live 2` … | OBS scenes of camera angle 2..4, see [Camera angles](#camera-angles) |
+| `angle_pipe_base` | pipe port + 10 | first pipe port of the extra angle ETs (8800, 8801, 8802); restart to change |
 | `pipe_addr` | — | live client control pipe (`cl_wtvPort`), e.g. `127.0.0.1:8790` |
 | `dir_min_sec`, `dir_max_sec` | 120 / 300 | camera switch interval |
 | `watch_interval_sec`, `tele_timeout_sec` | 60 / 30 | watchdog cadence; pipe silence that counts as a frozen client |
@@ -708,6 +717,8 @@ All next to the binary / `config.json`, all git-ignored:
 | `overlay/` | without OBS: overlay texts, font, logo, `ffmpeg.log` (0600) |
 | `twitch-auth.json` | Twitch app + token from *Connect with Twitch* / `twitch login` (0600) |
 | `clips.json` | automatic clip settings and the last 100 clips |
+| `angles.json` | camera angle settings from the panel |
+| `angles/a2` … | the angle ETs' own homepaths (own etkey; the live pk3s hard-linked in) |
 | `backup-before-restore-<ts>.tar.gz` | the settings files a restore replaced (0600) |
 | `crash-<ts>.log` | one per panic |
 | `hang-<ts>.log` | goroutine dump of a liveness stall |
@@ -763,6 +774,46 @@ The agent checks the [latest release](https://github.com/wolffileseu/WolfTV_Agen
 Refused while a replay is on air. Builds without a release tag (`dev`) are
 never updated automatically. Releases from v1.2.0 on carry `SHA256SUMS`;
 updating *to* an older release without one is refused.
+
+## Camera angles
+
+One broadcast, several cameras: next to the live ET (angle 1) the agent starts
+up to three more WolfTV clients on the **same server** (angle 2..4), each a
+spectator following its own player. Exactly one angle is on air; a cut is a
+hard cut to a camera that is already on its player — no camera flight.
+
+Set it in the panel (**Show → Angles**): number of cameras, *Director cuts*,
+picture in picture. The page shows every angle small (multiview), cuts one on
+air, shows one small or points an angle at a player. Kept in `angles.json`,
+applied live.
+
+- **Director cuts** (auto): when the director picks a new player it cuts to
+  the angle that already follows that player; otherwise it points a free angle there
+  and cuts as soon as that camera is there (≤ 3 s). The angles that are off air
+  are kept on the next-hottest players the program angle is not on.
+  Off = the panel cuts, the director moves only the camera on air.
+- **Picture in picture** (agent's own stream on Linux): a second angle small in
+  a corner (20–45 % wide), shown and hidden live through ffmpeg filter commands
+  — no gap in the stream. With *director shows a second hot player* it comes up
+  when a second player is hot and goes after a quiet spell.
+- **OBS**: one scene per angle — `scene_live` for angle 1, `scene_angles`
+  (default `Live 2`, `Live 3`, `Live 4`) each with a window capture of
+  `WolfTV-A2`, `WolfTV-A3`, `WolfTV-A4`. A replay cuts back to the angle on
+  air. Picture in picture is not done by the agent with OBS (build it in OBS).
+- **Without OBS** (Linux, Xvfb): every angle window has its own place on the
+  large virtual screen; the one on air is moved onto the recorded rectangle,
+  the picture-in-picture one onto a second place. With a 4K screen that is 9
+  places at 720p, 4 at 1080p. Windows without OBS: not supported (ffmpeg
+  records one window).
+- Each angle has its **own homepath** (`angles/a<k>` next to `config.json`):
+  ET:Legacy servers refuse a second client with the same etkey. The pk3s of
+  the live homepath are hard-linked in, so nothing is downloaded twice.
+- Only angle 1 has sound and records demos. Angles never write chat or
+  events. Every angle takes a player slot on the server and costs about as
+  much CPU/GPU as the live ET.
+- Angles survive an agent restart like the live ET (taken over by their pipe
+  port, `angle_pipe_base`). An angle the server dropped is restarted after
+  20 s.
 
 ## Replay cinema
 

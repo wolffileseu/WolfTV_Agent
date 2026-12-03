@@ -51,7 +51,7 @@ func resolveScene(want string) string {
 	}
 	switch want {
 	case "live":
-		return cfg.SceneLive
+		return angleScene(angleProgram()) // the camera angle on air (scene_live with one camera)
 	case "replay":
 		return cfg.SceneReplay
 	case "standby":

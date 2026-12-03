@@ -50,6 +50,7 @@ var backupFiles = []backupFile{
 	{"stream-target.json", true, true},
 	{"twitch-auth.json", true, true},
 	{"clips.json", false, true},
+	{"angles.json", false, true},
 	{"logo.png", false, false},
 	{"standby.png", false, false},
 	{"font.ttf", false, false},

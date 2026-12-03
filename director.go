@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"log"
 	"math/rand"
 	"os"
@@ -95,7 +94,7 @@ func (in *instance) kill() {
 	case in.adopted:
 		in.adopted = false
 		in.mu.Unlock()
-		killAdoptedLiveET()
+		in.killAdopted()
 		in.mu.Lock()
 	case !cfg.ReplayEnabled && in == st:
 		in.mu.Unlock()
@@ -139,6 +138,17 @@ func (in *instance) waitExitLocked(d time.Duration) {
 // hold st.mu or rp.mu (rp.mu is taken briefly to read the replay PID).
 func killAdoptedLiveET() { killLiveETHard() }
 
+// killAdopted kills an adopted ET that has no child handle: the live one as
+// above, any other instance (camera angle) only by the PID on its own pipe
+// port -- never by a name sweep, which would hit the live ET.
+func (in *instance) killAdopted() {
+	if in == st {
+		killAdoptedLiveET()
+		return
+	}
+	killPipeOwner(in.pipeAddr, in.name)
+}
+
 // killHung hard-kills an ET whose client stopped servicing its pipe (no quit:
 // it would never be read), then waits briefly for its pipe port to close so a
 // relaunch does not race the dying process for the port. Holds deployMu so a
@@ -163,7 +173,7 @@ func (in *instance) killHung() {
 			log.Printf("et[%s]: killed hung pid %d", in.name, cmd.Process.Pid)
 		}
 	case adopted:
-		killAdoptedLiveET()
+		in.killAdopted()
 	default:
 		return // nothing we own is running
 	}
@@ -341,9 +351,9 @@ func directorLoop() {
 		// a target (map change, target left, speclock...) -> re-pick soon.
 		// Suppressed during a manual hold so a followed player's death/
 		// respawn free-cam doesn't bounce the camera away.
-		if st.tele.FollowSlot != nil && st.curTargetSlot >= 0 &&
+		if fs := programFollowSlotLocked(); fs != nil && st.curTargetSlot >= 0 &&
 			time.Now().After(st.manualUntil) {
-			if *st.tele.FollowSlot < 0 {
+			if *fs < 0 {
 				if st.freeSince.IsZero() {
 					st.freeSince = time.Now()
 				} else if time.Since(st.freeSince) > 10*time.Second {
@@ -396,7 +406,8 @@ func directorLoop() {
 				st.lastSwitch = time.Now()
 				// silEnT (and most mods) match "follow <slot>", NOT the name.
 				// Slots are reliable since the client-side off-by-N fix.
-				st.pipeExecLocked(fmt.Sprintf("follow %d", slot))
+				// With camera angles this is a hard cut (angles.go).
+				cameraFollowLocked(slot, "director")
 				log.Printf("director: follow slot %d %q (ping %d, heat %.2f)", slot, name, ping, heat[slot])
 				_ = raw
 			} else {
@@ -414,10 +425,10 @@ func directorLoop() {
 		if ok {
 			st.curTarget = cleanName(raw)
 			st.lastSwitch = time.Now()
-			st.pipeExecLocked(`follow "` + strings.ReplaceAll(raw, `"`, "") + `"`)
+			programExecLocked(`follow "` + strings.ReplaceAll(raw, `"`, "") + `"`)
 			log.Printf("director: follow %q (ping %d)", st.curTarget, ping)
 		} else {
-			st.pipeExecLocked("follownext")
+			programExecLocked("follownext")
 			log.Println("director: follownext (status unavailable/empty)")
 		}
 		scheduleNextLocked()

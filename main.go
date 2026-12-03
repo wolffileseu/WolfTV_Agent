@@ -342,6 +342,7 @@ func liveStatus() (map[string]any, bool) {
 			"device_ok":      cfg.WinExpectDefault == "" || winDeviceOK(st.winDefaultOut),
 		},
 		"pipe_hung_count": st.hungCount,
+		"angles":          anglesBrief(), // camera angles: count, on air, picture in picture
 	}
 	if st.etCmd != nil {
 		resp["uptime_sec"] = int(time.Since(st.startedAt).Seconds())
@@ -530,7 +531,12 @@ func handleFollow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st.mu.Lock()
-	ok := st.pipeExecLocked(fmt.Sprintf("follow %d", *req.Slot))
+	ok := st.pipeUp
+	if anglesCount() > 1 {
+		cameraFollowLocked(*req.Slot, "panel") // hard cut when an angle is on that player
+	} else {
+		ok = st.pipeExecLocked(fmt.Sprintf("follow %d", *req.Slot))
+	}
 	if ok {
 		st.curTargetSlot = *req.Slot
 		// hold this pick for one director cycle; also protects it from the
@@ -644,6 +650,7 @@ func main() {
 	startSysMonitor(cfg.DiskPath)
 	startGPUMonitor()                            // nvidia-smi sampler; silently inert without an NVIDIA card
 	setupReplay()                                // second (replay) instance + goroutines; no-op unless enabled
+	setupAngles()                                // camera angles (angles.json); one camera unless set
 	goGuarded("auto-director", autoDirectorLoop) // auto-replay director; inert unless auto_replay enabled
 	loadClips()
 	goGuarded("twitch-viewers", viewerLoop) // no-op while Twitch is not connected
@@ -683,6 +690,8 @@ func main() {
 	route("/reload", handleReload, fast)
 	route("/restart", handleRestart, fast)
 	route("/backup", handleBackup, fast)
+	route("/angles", handleAngles, fast)
+	route("/angles/config", handleAnglesConfig, fast)
 	route("/backup/restore", handleBackupRestore, fast)
 	route("/director/config", handleDirectorConfig, fast)
 	route("/director/status", handleDirectorStatus, fast)

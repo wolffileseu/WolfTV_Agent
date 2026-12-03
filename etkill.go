@@ -74,6 +74,10 @@ func killLiveETHard() {
 	if !pipeReachable(cfg.PipeAddr) {
 		return // nothing listens on the live pipe: the live ET is already gone
 	}
+	if len(angleInstances()) > 0 {
+		log.Printf("et[live]: PID of pipe %s unknown -- no name sweep while camera angles run (it would end them too)", cfg.PipeAddr)
+		return
+	}
 	keep := replayETPID()
 	log.Printf("et[live]: PID of pipe %s unknown -- name sweep sparing replay pid %d", cfg.PipeAddr, keep)
 	if err := killProcessByNameExcept(cfg.EtExeName, keep); err != nil {
@@ -151,7 +155,7 @@ func ensureSingleET(in *instance) {
 		}
 	}
 	keep := map[int]bool{}
-	for _, other := range []*instance{st, rp} {
+	for _, other := range append([]*instance{st, rp}, angleInstances()...) {
 		if other == nil || other == in {
 			continue
 		}
@@ -166,7 +170,7 @@ func ensureSingleET(in *instance) {
 	}
 	for _, pid := range pidsByName(cfg.EtExeName) {
 		if !keep[pid] {
-			killPID(pid, in.name, "stray ET (neither the live nor the replay instance)")
+			killPID(pid, in.name, "stray ET (not one of the agent's instances)")
 		}
 	}
 }
@@ -174,6 +178,12 @@ func ensureSingleET(in *instance) {
 // stopAllET ends both instances (polite quit first) and any stray ET. Used by
 // an explicit /start: a manual start always begins from a clean slate.
 func stopAllET() {
+	for _, a := range angleInstances() {
+		a.mu.Lock()
+		a.desired = false
+		a.kill()
+		a.mu.Unlock()
+	}
 	if rp != nil {
 		replay.stop()
 		rp.mu.Lock()

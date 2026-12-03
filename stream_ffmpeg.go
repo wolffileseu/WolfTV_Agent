@@ -19,6 +19,8 @@ package main
 
 import (
 	"fmt"
+	"image"
+	"io"
 	"log"
 	"net/url"
 	"os"
@@ -40,6 +42,36 @@ type ffStreamState struct {
 	restarts int
 	kick     chan struct{}
 	ov       overlayParts // overlay of the running ffmpeg (for /preview)
+	// picture in picture (camera angles): the running ffmpeg has the second
+	// input and takes filter commands on stdin
+	pip      *pipOpts
+	stdin    io.WriteCloser
+	pipShown int // x the pip overlay was last set to (-1 = unknown)
+}
+
+// pipOpts: the second grabbed rectangle (where the picture-in-picture angle
+// window sits) and where it is drawn, small, into the picture.
+type pipOpts struct {
+	X, Y   int // grab position on the X screen
+	PW, PH int // drawn size
+	PX, PY int // drawn position when shown
+}
+
+const pipHiddenX = 100000 // overlay x outside the picture = not drawn
+
+// pipLayout computes the picture-in-picture geometry. Pure (tested).
+func pipLayout(cell image.Point, w, h, sizePct int, corner string) *pipOpts {
+	pw := w * sizePct / 100 &^ 1
+	ph := pw * h / w &^ 1
+	m := h / 36
+	p := &pipOpts{X: cell.X, Y: cell.Y, PW: pw, PH: ph, PX: w - pw - m, PY: h - ph - m}
+	if corner == "bl" || corner == "tl" {
+		p.PX = m
+	}
+	if corner == "tr" || corner == "tl" {
+		p.PY = m + h/12 // below the top text box / the logo
+	}
+	return p
 }
 
 var ffs = &ffStreamState{kick: make(chan struct{}, 1)}
@@ -105,6 +137,7 @@ type ffOpts struct {
 	Windows bool
 	Audio   []string // ffmpeg input args for the sound; nil = silence
 	Overlay overlayParts
+	Pip     *pipOpts // second input for picture in picture (Linux), nil = none
 }
 
 // ffmpegArgs builds the command line. Pure (tested).
@@ -112,7 +145,14 @@ func ffmpegArgs(o ffOpts) []string {
 	size := fmt.Sprintf("%dx%d", o.W, o.H)
 	// level+info: the sound meter's lines are info; the log reader keeps only
 	// warnings/errors otherwise (stream_meter.go)
-	a := []string{"-hide_banner", "-loglevel", "level+info", "-nostats", "-nostdin"}
+	pip := o.Pip
+	if o.Windows {
+		pip = nil
+	}
+	a := []string{"-hide_banner", "-loglevel", "level+info", "-nostats"}
+	if pip == nil {
+		a = append(a, "-nostdin") // with pip the agent sends filter commands on stdin
+	}
 	if o.Encoder == "vaapi" {
 		a = append(a, "-vaapi_device", o.Render)
 	}
@@ -122,6 +162,10 @@ func ffmpegArgs(o ffOpts) []string {
 	} else {
 		a = append(a, "-f", "x11grab", "-draw_mouse", "0", "-framerate", strconv.Itoa(o.FPS),
 			"-video_size", size, "-i", x11Input(o.Display, o.X, o.Y))
+		if pip != nil {
+			a = append(a, "-thread_queue_size", "512", "-f", "x11grab", "-draw_mouse", "0", "-framerate", strconv.Itoa(o.FPS),
+				"-video_size", size, "-i", x11Input(o.Display, pip.X, pip.Y))
+		}
 	}
 	audio := o.Audio
 	meter := len(audio) > 0 // measure real sound only, not the silent track
@@ -129,22 +173,41 @@ func ffmpegArgs(o ffOpts) []string {
 		audio = []string{"-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"}
 	}
 	a = append(a, audio...)
-	a = append(a, "-map", "0:v", "-map", "1:a")
+	audioIdx := "1:a"
+	if pip != nil {
+		audioIdx = "2:a"
+	}
+	// vf: the picture chain; with pip it becomes a filter graph with the
+	// second input drawn small (hidden until the agent moves it in)
+	vf := func(chain string) []string {
+		if pip == nil {
+			return []string{"-map", "0:v", "-map", audioIdx, "-vf", chain}
+		}
+		// the small picture with a thin light frame
+		pre := fmt.Sprintf("[1:v]scale=%d:%d,setsar=1,pad=%d:%d:2:2:color=white@0.85[pp];[0:v][pp]overlay@pip=x=%d:y=%d:eof_action=pass[m];",
+			pip.PW-4, pip.PH-4, pip.PW, pip.PH, pipHiddenX, pip.PY)
+		if strings.Contains(chain, "[in]") {
+			chain = strings.Replace(strings.Replace(chain, "[in]", "[m]", 1), "[out]", "[vout]", 1)
+		} else {
+			chain = "[m]" + chain + "[vout]"
+		}
+		return []string{"-filter_complex", pre + chain, "-map", "[vout]", "-map", audioIdx}
+	}
 	// the window grab may be a few pixels off (borders): always scale to the
 	// exact stream size
 	scale := "scale=" + strconv.Itoa(o.W) + ":" + strconv.Itoa(o.H)
 	kb := strconv.Itoa(o.Kbps) + "k"
 	switch o.Encoder {
 	case "nvenc":
-		a = append(a, "-vf", overlayFilter(o.Overlay, scale, ",format=yuv420p"), "-c:v", "h264_nvenc", "-preset", "p4", "-tune", "ll", "-rc", "cbr")
+		a = append(append(a, vf(overlayFilter(o.Overlay, scale, ",format=yuv420p"))...), "-c:v", "h264_nvenc", "-preset", "p4", "-tune", "ll", "-rc", "cbr")
 	case "vaapi":
-		a = append(a, "-vf", overlayFilter(o.Overlay, scale, ",format=nv12,hwupload"), "-c:v", "h264_vaapi", "-rc_mode", "CBR")
+		a = append(append(a, vf(overlayFilter(o.Overlay, scale, ",format=nv12,hwupload"))...), "-c:v", "h264_vaapi", "-rc_mode", "CBR")
 	case "qsv":
-		a = append(a, "-vf", overlayFilter(o.Overlay, scale, ",format=nv12"), "-c:v", "h264_qsv", "-preset", "veryfast")
+		a = append(append(a, vf(overlayFilter(o.Overlay, scale, ",format=nv12"))...), "-c:v", "h264_qsv", "-preset", "veryfast")
 	case "amf":
-		a = append(a, "-vf", overlayFilter(o.Overlay, scale, ",format=yuv420p"), "-c:v", "h264_amf", "-usage", "lowlatency", "-rc", "cbr")
+		a = append(append(a, vf(overlayFilter(o.Overlay, scale, ",format=yuv420p"))...), "-c:v", "h264_amf", "-usage", "lowlatency", "-rc", "cbr")
 	default:
-		a = append(a, "-vf", overlayFilter(o.Overlay, scale, ""), "-c:v", "libx264", "-preset", o.Preset, "-pix_fmt", "yuv420p")
+		a = append(append(a, vf(overlayFilter(o.Overlay, scale, ""))...), "-c:v", "libx264", "-preset", o.Preset, "-pix_fmt", "yuv420p")
 	}
 	a = append(a, "-b:v", kb, "-maxrate", kb, "-bufsize", strconv.Itoa(2*o.Kbps)+"k",
 		"-g", strconv.Itoa(2*o.FPS), "-keyint_min", strconv.Itoa(2*o.FPS))
@@ -348,10 +411,15 @@ func ffmpegLoop() {
 		if ovNote != "" {
 			log.Println("stream:", ovNote)
 		}
+		pip := streamPipOpts(w, h)
 		args := ffmpegArgs(ffOpts{Display: os.Getenv("DISPLAY"), X: ox, Y: oy, Title: title, URL: cfg.StreamURL, W: w, H: h,
 			FPS: cfg.StreamFPS, Kbps: cfg.StreamBitrateKbps, Preset: cfg.StreamPreset, Encoder: enc, Render: render,
-			Windows: runtime.GOOS == "windows", Audio: audioIn, Overlay: ov})
+			Windows: runtime.GOOS == "windows", Audio: audioIn, Overlay: ov, Pip: pip})
 		c := exec.Command(path, args...)
+		var stdin io.WriteCloser
+		if pip != nil {
+			stdin, _ = c.StdinPipe()
+		}
 		c.Dir = overlayDir() // overlay files by relative name
 		if len(audioEnv) > 0 {
 			c.Env = append(os.Environ(), audioEnv...)
@@ -377,7 +445,11 @@ func ffmpegLoop() {
 		}
 		ffs.mu.Lock()
 		ffs.cmd, ffs.pid, ffs.since, ffs.ov = c, c.Process.Pid, time.Now(), ov
+		ffs.pip, ffs.stdin, ffs.pipShown = pip, stdin, -1
 		ffs.mu.Unlock()
+		if pip != nil {
+			goGuarded("ffmpeg-pip", func() { time.Sleep(2 * time.Second); pipApply() })
+		}
 		log.Printf("stream: ffmpeg pid %d -> %s (%dx%d %d fps %d kbit/s, encoder %s, display %s)",
 			c.Process.Pid, maskStreamURL(cfg.StreamURL), w, h, cfg.StreamFPS, cfg.StreamBitrateKbps, enc, os.Getenv("DISPLAY"))
 		goGuarded("ffmpeg-wait", func() {
@@ -388,6 +460,7 @@ func ffmpegLoop() {
 			ffs.mu.Lock()
 			if ffs.cmd == c {
 				ffs.cmd, ffs.pid = nil, 0
+				ffs.pip, ffs.stdin = nil, nil
 			}
 			want := ffs.want
 			if want {
@@ -439,4 +512,55 @@ func setupFFmpegStream() {
 	if desired {
 		ffmpegStreamStart()
 	}
+}
+
+// streamPipOpts: the picture-in-picture input for the next ffmpeg, when the
+// camera angles allow it (agent's own stream on X, pip switched on).
+func streamPipOpts(w, h int) *pipOpts {
+	if runtime.GOOS != "linux" || !screenSupported || obsOn() {
+		return nil
+	}
+	c := anglesCfg()
+	if !c.Pip || anglesCount() < 2 {
+		return nil
+	}
+	cells := angleCellsNow()
+	if len(cells) < 2 {
+		return nil
+	}
+	return pipLayout(cells[1], w, h, c.PipSize, c.PipCorner)
+}
+
+// pipApply shows or hides the picture in picture in the running ffmpeg (a
+// filter command on its stdin -- no restart, no gap in the stream).
+func pipApply() {
+	_, pip, _, _ := angleView()
+	ffs.mu.Lock()
+	defer ffs.mu.Unlock()
+	if ffs.pip == nil || ffs.stdin == nil {
+		if pip > 0 && ffs.pid > 0 && ffs.pip == nil {
+			log.Println("angles: picture in picture needs an ffmpeg started with it -- restarting the stream")
+			go ffmpegRestart()
+		}
+		return
+	}
+	x := pipHiddenX
+	if pip > 0 {
+		x = ffs.pip.PX
+		// the window was just moved onto the pip place: give it a frame or two
+		ffs.mu.Unlock()
+		time.Sleep(150 * time.Millisecond)
+		ffs.mu.Lock()
+		if ffs.stdin == nil {
+			return
+		}
+	}
+	if ffs.pipShown == x {
+		return
+	}
+	if _, err := io.WriteString(ffs.stdin, fmt.Sprintf("coverlay@pip -1 x %d\n", x)); err != nil {
+		log.Println("angles: picture in picture command:", err)
+		return
+	}
+	ffs.pipShown = x
 }

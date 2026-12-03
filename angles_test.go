@@ -1,0 +1,147 @@
+package main
+
+import (
+	"image"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestScreenCells(t *testing.T) {
+	// 4K screen, 720p stream at 1,1: 3 x 3 places, the last ones pulled to the edge
+	c := screenCells(3840, 2160, 1, 1, 1280, 720)
+	if len(c) != 9 {
+		t.Fatalf("720p cells = %d, want 9: %v", len(c), c)
+	}
+	if c[0] != image.Pt(1, 1) || c[1] != image.Pt(1281, 1) || c[2] != image.Pt(2560, 1) || c[8] != image.Pt(2560, 1440) {
+		t.Fatalf("720p cells wrong: %v", c)
+	}
+	for _, p := range c {
+		if p.X+1280 > 3840 || p.Y+720 > 2160 {
+			t.Fatalf("cell %v leaves the screen", p)
+		}
+	}
+	// 1080p: 2 x 2
+	if c := screenCells(3840, 2160, 1, 1, 1920, 1080); len(c) != 4 || c[3] != image.Pt(1920, 1080) {
+		t.Fatalf("1080p cells: %v", c)
+	}
+	// 2160p fills the screen: only the recorded place
+	if c := screenCells(3840, 2160, 0, 0, 3840, 2160); len(c) != 1 {
+		t.Fatalf("2160p cells: %v", c)
+	}
+}
+
+func TestAngleWindowPositions(t *testing.T) {
+	cells := []image.Point{{0, 0}, {10, 0}, {20, 0}, {30, 0}}
+	p := angleWindowPositions(cells, 3, 2, 0)
+	if p[2] != cells[0] || p[1] != cells[1] || p[3] != cells[2] {
+		t.Fatalf("program 2: %v", p)
+	}
+	// pip angle always on cell 1
+	p = angleWindowPositions(cells, 4, 3, 1)
+	if p[3] != cells[0] || p[1] != cells[1] || p[2] != cells[2] || p[4] != cells[3] {
+		t.Fatalf("program 3 pip 1: %v", p)
+	}
+	p = angleWindowPositions(cells, 3, 1, 3)
+	if p[1] != cells[0] || p[3] != cells[1] || p[2] != cells[2] {
+		t.Fatalf("program 1 pip 3: %v", p)
+	}
+	// not enough places: the rest stays where it is
+	if p := angleWindowPositions(cells[:2], 3, 1, 0); len(p) != 2 {
+		t.Fatalf("2 cells, 3 angles: %v", p)
+	}
+}
+
+func TestPipLayout(t *testing.T) {
+	p := pipLayout(image.Pt(1281, 1), 1280, 720, 30, "br")
+	if p.PW != 384 || p.PH != 216 || p.PX != 1280-384-20 || p.PY != 720-216-20 || p.X != 1281 {
+		t.Fatalf("br: %+v", p)
+	}
+	if p := pipLayout(image.Pt(0, 0), 1280, 720, 30, "tl"); p.PX != 20 || p.PY != 20+60 {
+		t.Fatalf("tl: %+v", p)
+	}
+}
+
+func TestFFmpegArgsPip(t *testing.T) {
+	o := ffOpts{Display: ":140", X: 1, Y: 1, URL: "rtmp://x/app/K", W: 1280, H: 720, FPS: 30, Kbps: 3500, Preset: "veryfast"}
+	plain := strings.Join(ffmpegArgs(o), " ")
+	if !strings.Contains(plain, "-nostdin") || strings.Contains(plain, "filter_complex") || !strings.Contains(plain, "-map 1:a") {
+		t.Fatalf("without pip: %s", plain)
+	}
+	o.Pip = pipLayout(image.Pt(1281, 1), 1280, 720, 30, "br")
+	a := strings.Join(ffmpegArgs(o), " ")
+	for _, want := range []string{":140.0+1281,1", "overlay@pip=x=100000", "-map [vout]", "-map 2:a", "[m]scale=1280:720"} {
+		if !strings.Contains(a, want) {
+			t.Fatalf("with pip: %q missing in %s", want, a)
+		}
+	}
+	if strings.Contains(a, "-nostdin") {
+		t.Fatal("with pip ffmpeg must read commands on stdin")
+	}
+	// logo: the filter graph keeps its movie source, labels are rewired
+	o.Overlay = overlayParts{Logo: true, H: 720}
+	a = strings.Join(ffmpegArgs(o), " ")
+	if !strings.Contains(a, "movie=logo.png[lg];[m]") || !strings.Contains(a, "[vout]") || strings.Contains(a, "[in]") {
+		t.Fatalf("pip + logo: %s", a)
+	}
+}
+
+func TestBuildAngleArgs(t *testing.T) {
+	old := cfg
+	defer func() { cfg = old }()
+	cfg = Config{EtArgs: []string{"+set", "name", "WolfTV", "+set", "cl_wtvPort", "8790", "+connect", "1.2.3.4:27960"}, PipeAddr: "127.0.0.1:8790"}
+	a := strings.Join(buildAngleArgs(3, "5.6.7.8:27960", "pw", image.Pt(2560, 1), true), " ")
+	for _, want := range []string{"cl_wtvPort 8801", "cl_wtvTitle WolfTV-A3", "s_initsound 0", "cl_wtvDemo 0", "r_windowLocation 0,2560,1",
+		"cl_profile wolftv-angle3", "name WolfTV^7#3", "+password pw +connect 5.6.7.8:27960"} {
+		if !strings.Contains(a, want) {
+			t.Fatalf("%q missing in %s", want, a)
+		}
+	}
+	if strings.Contains(a, "1.2.3.4") {
+		t.Fatalf("the live connect must be gone: %s", a)
+	}
+}
+
+func TestAnglesConfigNormalized(t *testing.T) {
+	c := anglesConfig{Count: 9, PipCorner: "x", PipSize: 90}.normalized()
+	if c.Count != maxAngles || c.PipCorner != "br" || c.PipSize != 45 {
+		t.Fatalf("%+v", c)
+	}
+	if c := (anglesConfig{Count: 0, PipSize: 1}).normalized(); c.Count != 1 || c.PipSize != 20 {
+		t.Fatalf("%+v", c)
+	}
+}
+
+func TestLinkPK3Tree(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	must := func(err error) {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(os.MkdirAll(filepath.Join(src, "legacy"), 0o755))
+	must(os.MkdirAll(filepath.Join(src, "profiles", "x"), 0o755))
+	must(os.WriteFile(filepath.Join(src, "legacy", "mod.pk3"), []byte("abc"), 0o644))
+	must(os.WriteFile(filepath.Join(src, "legacy", "etkey"), []byte("k"), 0o644))
+	must(os.WriteFile(filepath.Join(src, "etkey"), []byte("k"), 0o644))
+	must(linkPK3Tree(src, dst))
+	if b, err := os.ReadFile(filepath.Join(dst, "legacy", "mod.pk3")); err != nil || string(b) != "abc" {
+		t.Fatalf("pk3 not linked: %v %q", err, b)
+	}
+	for _, p := range []string{"etkey", "legacy/etkey", "profiles"} {
+		if _, err := os.Stat(filepath.Join(dst, p)); err == nil {
+			t.Fatalf("%s must not be mirrored", p)
+		}
+	}
+	// the live pk3 goes away: the link goes too; the angle's own download stays
+	must(os.WriteFile(filepath.Join(dst, "legacy", "own.pk3"), []byte("x"), 0o644))
+	must(os.Remove(filepath.Join(src, "legacy", "mod.pk3")))
+	must(linkPK3Tree(src, dst))
+	if _, err := os.Stat(filepath.Join(dst, "legacy", "mod.pk3")); err == nil {
+		t.Fatal("stale link kept")
+	}
+	if _, err := os.Stat(filepath.Join(dst, "legacy", "own.pk3")); err != nil {
+		t.Fatal("own download removed")
+	}
+}

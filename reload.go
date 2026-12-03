@@ -4,6 +4,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strings"
 )
 
 // /reload re-reads config.json without a process restart. It applies what can
@@ -68,6 +69,8 @@ func configChanges(old, next Config) (changed, needsRestart []string) {
 	hot("scene_live", old.SceneLive != next.SceneLive)
 	hot("scene_replay", old.SceneReplay != next.SceneReplay)
 	hot("scene_standby", old.SceneStandby != next.SceneStandby)
+	hot("scene_angles", strings.Join(old.SceneAngles, "\x00") != strings.Join(next.SceneAngles, "\x00"))
+	rst("angle_pipe_base", old.AnglePipeBase != next.AnglePipeBase)
 	rst("obs_enabled", obsFlag(old.ObsEnabled) != obsFlag(next.ObsEnabled))
 	rst("stream_url", old.StreamURL != next.StreamURL)
 	rst("stream_bitrate_kbps", old.StreamBitrateKbps != next.StreamBitrateKbps)
@@ -151,6 +154,7 @@ func applyLiveConfig(n *Config) {
 	cfg.SceneLive = n.SceneLive
 	cfg.SceneReplay = n.SceneReplay
 	cfg.SceneStandby = n.SceneStandby
+	cfg.SceneAngles = n.SceneAngles
 	cfg.ObsAddr = n.ObsAddr
 	cfg.ObsPassword = n.ObsPassword
 	cfg.ObsPath = n.ObsPath
