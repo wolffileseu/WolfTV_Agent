@@ -154,3 +154,39 @@ func TestLinkPK3Tree(t *testing.T) {
 		t.Fatal("own download removed")
 	}
 }
+
+// The client reports the "follow" argument -- a slot number. The overlay
+// text must show the player's name.
+func TestProgramTeleFollowingName(t *testing.T) {
+	oldSt := st
+	defer func() { st = oldSt }()
+	st = &instance{name: "live", directs: true}
+	ang.Lock()
+	oldNames := ang.names
+	ang.names = map[int]string{3: "Alice"}
+	ang.Unlock()
+	defer func() { ang.Lock(); ang.names = oldNames; ang.Unlock() }()
+
+	st.tele.Following = "3"
+	if got := programTele().Following; got != "Alice" {
+		t.Fatalf("slot 3 -> %q, want Alice", got)
+	}
+	st.tele.Following, st.curTarget = "5", "Bob"
+	if got := programTele().Following; got != "Bob" {
+		t.Fatalf("unknown slot -> %q, want the director's pick Bob", got)
+	}
+	st.tele.Following = "Carol"
+	if got := programTele().Following; got != "Carol" {
+		t.Fatalf("a name stays: %q", got)
+	}
+	// the engine's follow state wins: free cam although "following" is stale
+	free, three := -1, 3
+	st.tele.Following, st.tele.FollowSlot = "3", &free
+	if got := programTele().Following; got != "" {
+		t.Fatalf("free cam -> %q, want empty", got)
+	}
+	st.tele.Following, st.tele.FollowSlot = "7", &three
+	if got := programTele().Following; got != "Alice" {
+		t.Fatalf("following_slot 3 -> %q, want Alice", got)
+	}
+}

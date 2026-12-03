@@ -609,7 +609,7 @@ func programTele() Telemetry {
 		}
 	}
 	st.mu.Lock()
-	server := st.tele.Server
+	server, target, targetSlot := st.tele.Server, st.curTarget, st.curTargetSlot
 	st.mu.Unlock()
 	in.mu.Lock() // never st.mu and an angle's mu in this order (see cameraFollowLocked)
 	t := in.tele
@@ -617,7 +617,38 @@ func programTele() Telemetry {
 	if t.Server == "" {
 		t.Server = server
 	}
+	t.Following = followingName(t, in == st, target, targetSlot)
 	return t
+}
+
+// followingName is the player a camera shows, as a name (overlay text). The
+// client's "following" is what "follow" was given -- often a slot number --
+// and it is not cleared when the camera goes to free cam; the engine's own
+// following_slot is the truth when the client reports it.
+func followingName(t Telemetry, live bool, target string, targetSlot int) string {
+	slot := -2 // unknown (old client)
+	if t.FollowSlot != nil {
+		slot = *t.FollowSlot
+		if slot < 0 {
+			return "" // free cam
+		}
+	} else if n, err := strconv.Atoi(strings.TrimSpace(t.Following)); err == nil {
+		slot = n
+	} else {
+		return t.Following // already a name
+	}
+	ang.Lock()
+	name := ang.names[slot]
+	ang.Unlock()
+	switch {
+	case name != "":
+		return name
+	case live && target != "" && (slot == targetSlot || t.FollowSlot == nil):
+		return target // one camera: the director's own pick
+	case t.FollowSlot != nil && strings.TrimSpace(t.Following) != strconv.Itoa(slot) && t.Following != "":
+		return t.Following // a name the client reported for this slot
+	}
+	return ""
 }
 
 /* ------------------------------ the angle loop ----------------------------- */
