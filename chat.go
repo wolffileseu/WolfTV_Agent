@@ -799,6 +799,9 @@ func onTwitchMessage(m ircMsg) {
 	if strings.HasPrefix(text, "\x01ACTION ") { // /me
 		text = strings.TrimSuffix(strings.TrimPrefix(text, "\x01ACTION "), "\x01")
 	}
+	if onTwitchVote(m.nick, name, text) { // !vote: counted, not shown in the chat
+		return
+	}
 	c := ccfg.get()
 	cmd, rest, _ := strings.Cut(text, " ")
 	if strings.EqualFold(cmd, c.TwitchCommand) && strings.TrimSpace(rest) != "" {

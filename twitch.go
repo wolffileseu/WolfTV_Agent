@@ -594,6 +594,9 @@ func handleTwitchStatus(w http.ResponseWriter, r *http.Request) {
 	m := map[string]any{"enabled": false}
 	if twitch != nil {
 		m = twitch.status()
+		for k, v := range viewerStatus() {
+			m[k] = v
+		}
 	}
 	for k, v := range twitchAuthInfo() {
 		m[k] = v

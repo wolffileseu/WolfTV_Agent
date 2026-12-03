@@ -645,9 +645,11 @@ func main() {
 	startGPUMonitor()                            // nvidia-smi sampler; silently inert without an NVIDIA card
 	setupReplay()                                // second (replay) instance + goroutines; no-op unless enabled
 	goGuarded("auto-director", autoDirectorLoop) // auto-replay director; inert unless auto_replay enabled
-	setupTwitch()                                // title + markers; no-op unless twitch_enabled
-	setupChat()                                  // chat bridge (chat.json); off until enabled by the panel
-	goGuarded("hw-detect", func() {              // GPUs + usable encoders (test encodes take a few seconds)
+	loadClips()
+	goGuarded("twitch-viewers", viewerLoop) // no-op while Twitch is not connected
+	setupTwitch()                           // title + markers; no-op unless twitch_enabled
+	setupChat()                             // chat bridge (chat.json); off until enabled by the panel
+	goGuarded("hw-detect", func() {         // GPUs + usable encoders (test encodes take a few seconds)
 		h := detectHW(false)
 		enc, _, note := currentEncoder()
 		_, why := gpuRenderPrefix()
@@ -683,6 +685,10 @@ func main() {
 	route("/director/config", handleDirectorConfig, fast)
 	route("/director/status", handleDirectorStatus, fast)
 	route("/twitch/status", handleTwitchStatus, fast)
+	route("/twitch/clips", handleTwitchClips, fast)
+	route("/vote", handleVote, fast)
+	route("/vote/cast", handleVoteCast, fast)
+	route("/vote/end", handleVoteEnd, fast)
 	route("/twitch/auth/url", handleTwitchAuthURL, fast)
 	route("/twitch/auth/app", handleTwitchAuthApp, fast)
 	route("/twitch/auth", handleTwitchAuth, slowHandlerTimeout)

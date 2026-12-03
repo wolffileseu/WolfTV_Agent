@@ -253,6 +253,9 @@ func (f *eventFeed) pushHighlightLocked(h Highlight) {
 	// optional Twitch marker for a high-value highlight (gated + rate-limited,
 	// dispatched async so it never blocks under feed.mu).
 	twitchMarkerHighlight(h)
+	if twitch != nil { // automatic clip: own lock, never under feed.mu
+		goGuarded("twitch-clip-check", func() { twitchClipHighlight(h) })
+	}
 }
 
 func (f *eventFeed) addSegment(s DemoSegment) {

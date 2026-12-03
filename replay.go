@@ -585,6 +585,13 @@ func (rc *replayController) isActive() bool {
 	return rc.active
 }
 
+// onAir: a replay is playing on the stream right now.
+func (rc *replayController) onAir() bool {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	return rc.active && (rc.phase == "playing" || rc.phase == "returning")
+}
+
 // isPrepared reports whether a replay is loaded, seeked and holding, ready for
 // an instant cut.
 func (rc *replayController) isPrepared() bool {

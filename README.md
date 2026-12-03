@@ -80,6 +80,8 @@ One Go binary, Windows and Linux, no runtime dependencies.
   verifies the SHA-256 checksum, self-tests and swaps the binary while ET keeps
   running. Optional fully automatic mode.
 - **Bounded log** — the log file rotates by size and never fills the disk.
+- **Twitch** — automatic clips of big moments, viewer vote for the next
+  server (`!vote 2` in the chat), viewer count for the panel's statistics.
 - **Extras** — Twitch title + stream markers, per-rotation pk3 cleanup,
   CPU/RAM/GPU/disk/network stats, preview screenshots.
 
@@ -176,7 +178,9 @@ within `http_handler_timeout_sec` (default 10 s) or return `503`; `/start`,
 | `/replay/status` | GET | current replay phase |
 | `/director/config` | GET/POST | read / live-update the auto-director |
 | `/director/status` | GET | what the auto-director is considering |
-| `/twitch/status` | GET | Twitch auth / title / marker state, connected login and scopes |
+| `/twitch/status` | GET | Twitch auth / title / marker state, connected login and scopes, `live` + `viewers` (polled every 60 s) |
+| `/twitch/clips` | GET/POST | automatic clips: settings and the last 100 clips ([details](#automatic-clips)) |
+| `/vote`, `/vote/cast`, `/vote/end` | GET/POST | viewer vote for the next server ([details](#viewer-vote)) |
 | `/twitch/auth/url` | GET | authorize URL for the panel's *Connect with Twitch* (`?redirect_uri=`) |
 | `/twitch/auth` | POST | finish the connect: `{"code","state","redirect_uri"}` → token exchanged, stored, applied live |
 | `/twitch/auth/app` | POST | store Twitch client ID / secret `{"client_id","client_secret"}` |
@@ -677,6 +681,7 @@ All next to the binary / `config.json`, all git-ignored:
 | `stream-target.json` | stream service, server and key set in the panel (0600) |
 | `overlay/` | without OBS: overlay texts, font, logo, `ffmpeg.log` (0600) |
 | `twitch-auth.json` | Twitch app + token from *Connect with Twitch* / `twitch login` (0600) |
+| `clips.json` | automatic clip settings and the last 100 clips |
 | `crash-<ts>.log` | one per panic |
 | `hang-<ts>.log` | goroutine dump of a liveness stall |
 | `crashes.log` | one line per crash or stall |
@@ -937,7 +942,7 @@ and drops **stream markers** when a replay airs.
   opens, *Authorize*, done.
 
 The agent exchanges the code itself, checks the scopes
-(`channel:manage:broadcast chat:read chat:edit`), stores the token in
+(`channel:manage:broadcast chat:read chat:edit clips:edit`), stores the token in
 **`twitch-auth.json`** next to `config.json` (mode 0600, git-ignored; its
 values win over the `twitch_*` keys, `config.json` is never rewritten) and
 applies it **live** — no restart. A stored token switches the Twitch
@@ -952,7 +957,7 @@ whenever the token is revoked or scopes are missing.
    **Client Secret**.
 2. Open, logged in as the channel account:
    ```
-   https://id.twitch.tv/oauth2/authorize?client_id=CLIENT_ID&redirect_uri=http://localhost:3000&response_type=code&scope=channel:manage:broadcast+chat:read+chat:edit
+   https://id.twitch.tv/oauth2/authorize?client_id=CLIENT_ID&redirect_uri=http://localhost:3000&response_type=code&scope=channel:manage:broadcast+chat:read+chat:edit+clips:edit
    ```
    Approve and copy `code` from the (non-loading) redirect URL.
 3. Exchange it within a few minutes:
@@ -985,6 +990,57 @@ when it actually changes.
 **Markers** — `twitch_markers_enabled` marks every aired replay
 (`Replay: Triple kill by Rambo on goldrush`); `twitch_marker_highlights` also
 marks triple kills and up without a replay. Rate-limited, only while live.
+
+**Viewers** — every 60 s the agent asks Twitch whether the channel is live and
+how many viewers it has (`/twitch/status`: `live`, `viewers`,
+`live_since`); the panel records it for its statistics page.
+
+### Automatic clips
+
+A highlight **the camera was on** (multikill, dynamite, objective) with at
+least `min_score` becomes a **Twitch clip** — 8 s after the moment, so the
+stream delay has passed and the clip shows it. A triple kill right after a
+double kill only gives the pending clip the better label; while a replay is
+on air no clip is made. 15 s later the agent checks that Twitch published it
+and, with `to_chat`, posts `🎬 Triple kill by Rambo (goldrush) https://clips.twitch.tv/…`
+in the Twitch chat (needs the chat bridge with write access).
+
+```json
+POST /twitch/clips {"enabled":true,"min_score":9,"min_interval_sec":120,"to_chat":true}
+```
+
+| key | default | |
+|---|---|---|
+| `enabled` | `false` | switch (panel: *Stats → Twitch clips*) |
+| `min_score` | `9` | 6 double kill, 8 dynamite, 9 triple kill, 12 quad kill, 15 5+ kills |
+| `min_interval_sec` | `120` | at most one clip per … (30–3600) |
+| `to_chat` | `true` | post the link in the Twitch chat |
+
+Stored with the last 100 clips (`id`, `url`, `edit_url`, `label`, `map`,
+`status` pending/ok/failed) in **`clips.json`**. Needs the token scope
+`clips:edit`: tokens from before agent 1.9 lack it — **Connect with Twitch
+once more**; `GET /twitch/clips` → `scope_ok` tells.
+
+### Viewer vote
+
+The panel lets the viewers choose the next server before a rotation is due
+(*Rotation → Viewer vote*); the agent runs the vote:
+
+```json
+POST /vote      {"title":"Next server","seconds":180,
+                 "options":[{"label":"Alpha | oasis | 12 players","key":"1.2.3.4:27960"}, ...]}
+GET  /vote      {"id","open","title","options":[{"n","label","key","votes"}],"total","ends_in_sec","winner"}
+POST /vote/cast {"voter":"<anonymous id>","n":2}       // the panel's watch page
+POST /vote/end  {}                                      // closes it, answers with "winner"
+```
+
+In the **Twitch chat** viewers type `!vote 2` (`!vote` alone shows the
+choices and counts, at most every 30 s). One ballot per Twitch login or web
+visitor; a later one replaces the earlier. The agent announces the vote, a
+reminder one minute before the end and the winner. Most votes wins, a tie goes
+to the earlier option (the panel lists the fullest server first). `!vote`
+messages are counted, not shown in the chat. Needs the chat bridge with a
+Twitch channel; posting the announcements needs a token with `chat:edit`.
 
 ## Chat bridge
 

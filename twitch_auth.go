@@ -40,7 +40,7 @@ import (
 	"time"
 )
 
-const twitchScopes = "channel:manage:broadcast chat:read chat:edit"
+const twitchScopes = "channel:manage:broadcast chat:read chat:edit clips:edit"
 
 // twitchAuthFile is twitch-auth.json.
 type twitchAuthFile struct {
