@@ -42,7 +42,7 @@ One Go binary, Windows and Linux, no runtime dependencies.
 - [Alerts (Discord)](#alerts-discord) · [Self-update](#self-update)
 - [Replay cinema](#replay-cinema) — two-instance model, auto-director
 - [PK3 cleanup on rotation](#pk3-cleanup-on-rotation)
-- [Twitch integration](#twitch-integration)
+- [Twitch integration](#twitch-integration) · [Chat bridge](#chat-bridge) — game ⇄ panel ⇄ Twitch chat
 - [Building & releasing](#building--releasing)
 - [Platform notes](#platform-notes) · [Security](#security) · [License](#license)
 
@@ -168,6 +168,9 @@ within `http_handler_timeout_sec` (default 10 s) or return `503`; `/start`,
 | `/director/config` | GET/POST | read / live-update the auto-director |
 | `/director/status` | GET | what the auto-director is considering |
 | `/twitch/status` | GET | Twitch auth / title / marker state |
+| `/chat` | GET | merged chat (game, panel, Twitch) after `?since=<seq>` + bridge state |
+| `/chat/say` | POST | say a panel message into the game `{"source":"web","name":"","text":""}` |
+| `/chat/config` | GET/POST | read / live-update the chat bridge (`chat.json`) |
 | `/update` | GET | current / latest version (`?check=1` asks GitHub now) |
 | `/update/install` | POST | download, verify, install the latest release and restart |
 | `/alerts/test` | POST | post a test message to the alert webhook |
@@ -370,6 +373,7 @@ All next to the binary / `config.json`, all git-ignored:
 | `wolffiles-agent.log` | the log (`log_file`); rotated to `.1` … `.5` at 20 MB |
 | `live-state.json` | server pool / password / overlay for re-adoption (0600) |
 | `director.json` | auto-director settings changed via the API |
+| `chat.json` | chat bridge settings changed via the panel |
 | `crash-<ts>.log` | one per panic |
 | `hang-<ts>.log` | goroutine dump of a liveness stall |
 | `crashes.log` | one line per crash or stall |
@@ -626,7 +630,7 @@ and drops **stream markers** when a replay airs.
    **Client Secret**.
 2. Open, logged in as the channel account:
    ```
-   https://id.twitch.tv/oauth2/authorize?client_id=CLIENT_ID&redirect_uri=http://localhost:3000&response_type=code&scope=channel:manage:broadcast
+   https://id.twitch.tv/oauth2/authorize?client_id=CLIENT_ID&redirect_uri=http://localhost:3000&response_type=code&scope=channel:manage:broadcast+chat:read+chat:edit
    ```
    Approve and copy `code` from the (non-loading) redirect URL.
 3. Exchange it within a few minutes:
@@ -659,6 +663,47 @@ when it actually changes.
 **Markers** — `twitch_markers_enabled` marks every aired replay
 (`Replay: Triple kill by Rambo on goldrush`); `twitch_marker_highlights` also
 marks triple kills and up without a replay. Rate-limited, only while live.
+
+## Chat bridge
+
+Mirrors the in-game chat to the panel and Twitch, and says panel and Twitch
+messages back into the game. Needs the **WolfTV client 1.4.0+** (it forwards
+the chat lines, `{"ev":"chat"}`); off until enabled in the panel (*Chat*
+page), which writes **`chat.json`** next to `config.json` through
+`POST /chat/config` — applied live, no restart.
+
+| direction | how |
+|---|---|
+| game → panel | every chat line of the live server lands in the ring (`GET /chat`); the replay instance is ignored |
+| panel → game | `POST /chat/say` → `say "[Web] name: text"` from the camera client |
+| Twitch → game | `!say text` in the Twitch chat; who may use it: `twitch_say` = `off` / `mods` / `vips` / `subs` / `everyone`, per-user cooldown (mods exempt) |
+| game → Twitch | `et_to_twitch`: public game chat is posted as `[ET] name: text` |
+| Twitch → panel | every Twitch chat line is in the ring too, so the panel shows one merged chat |
+
+| `chat.json` key | default | |
+|---|---|---|
+| `enabled` | `false` | master switch for anything said into the game |
+| `web_to_et` | `true` | accept panel messages |
+| `twitch_channel` | — | channel login to join (read anonymously without a chat token) |
+| `twitch_say`, `twitch_command`, `twitch_cooldown_sec` | `mods`, `!say`, 30 | Twitch → game |
+| `et_to_twitch` | `false` | game → Twitch (needs `chat:read chat:edit` on the Twitch token) |
+| `say_interval_ms` | 2500 | minimum gap between two messages said into the game (≥ 1000) — protects the server's flood limit |
+| `max_len` | 100 | message length cap (≤ 120) |
+| `blocked_words` | — | case-insensitive substrings; a matching message is dropped |
+
+**Safety.** Every message goes through one queue at `say_interval_ms`; a
+full queue answers `429`. Text is sanitised before it reaches the client's
+command buffer — `"` → `'`, `;` → `,`, `\` → `/`, `%` and control
+characters dropped — so a viewer can never run a console command. Lines the
+camera itself said come back with `self` and are not echoed.
+
+**Posting into Twitch chat** uses the agent's Twitch token (see
+[Twitch integration](#twitch-integration)) and needs the scopes
+`chat:read chat:edit` — authorize once more with the URL above if your token
+was made for `channel:manage:broadcast` only. Without them the agent joins
+the channel anonymously: reading and `!say` work, posting does not
+(`GET /chat` → `twitch.can_write`, reason in `twitch.note`). Messages are posted as the channel
+account.
 
 ## Building & releasing
 

@@ -50,6 +50,9 @@ type pipeMsg struct {
 	Victim   string `json:"victim,omitempty"`
 	Weapon   string `json:"weapon,omitempty"`
 	Text     string `json:"text,omitempty"`
+	Name     string `json:"name,omitempty"` // chat: sender's raw name
+	Team     bool   `json:"team,omitempty"` // chat: team chat
+	Self     bool   `json:"self,omitempty"` // chat: said by this client
 	File     string `json:"file,omitempty"`
 	// absolute client numbers the client resolves for kills; nil for events
 	// (selfkill omits attacker_slot) that carry no such slot.
@@ -359,6 +362,12 @@ func (in *instance) handlePipeLine(line []byte) {
 				Followed:     in.curTarget, FollowedSlot: in.curTargetSlot,
 				Server: in.currentServer, Map: in.tele.Map,
 			})
+		}
+	case "chat":
+		// game chat (WolfTV client 1.4.0+): only the live, directed
+		// instance -- the replay instance plays old demos.
+		if in.feedEvents {
+			onGameChatLocked(m.Text, m.Name, m.Team, m.Self, in.currentServer)
 		}
 	case "evscan":
 		// diagnostic: raw entity-event scan (cl_wtvEventScan 1).

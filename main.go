@@ -618,6 +618,7 @@ func main() {
 	setupReplay()                                // second (replay) instance + goroutines; no-op unless enabled
 	goGuarded("auto-director", autoDirectorLoop) // auto-replay director; inert unless auto_replay enabled
 	setupTwitch()                                // title + markers; no-op unless twitch_enabled
+	setupChat()                                  // chat bridge (chat.json); off until enabled by the panel
 	// Every route has a hard deadline: a stuck handler answers 503 instead of
 	// holding the client (overlay.php, the panel) forever. /start, /switch and
 	// /stop legitimately take long (ET launch, OBS start, server probes).
@@ -646,6 +647,9 @@ func main() {
 	route("/director/config", handleDirectorConfig, fast)
 	route("/director/status", handleDirectorStatus, fast)
 	route("/twitch/status", handleTwitchStatus, fast)
+	route("/chat", handleChat, fast)
+	route("/chat/say", handleChatSay, fast)
+	route("/chat/config", handleChatConfig, fast)
 	route("/update", handleUpdate, fast)
 	route("/alerts/test", handleAlertTest, slowHandlerTimeout)
 	route("/update/install", handleUpdateInstall, slowHandlerTimeout)
