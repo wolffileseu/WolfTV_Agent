@@ -240,13 +240,10 @@ func adoptOrRestartLiveET() {
 	}
 	log.Printf("adopt: live pipe %s accepts connections but is unresponsive -- "+
 		"killing the hung ET so the watchdog can restart it cleanly", cfg.PipeAddr)
-	// The hung ET does not answer its pipeline, so we cannot send `quit`; a
-	// name-based taskkill is the only remaining lever. This runs BEFORE the
-	// replay instance's pipeLoop starts, so the shared-name concern that keeps
-	// kill() PID-only during normal operation does not apply here.
-	if err := killProcessByName(cfg.EtExeName); err != nil {
-		log.Println("adopt: kill hung ET failed:", err)
-	}
+	// The hung ET does not answer its pipeline, so we cannot send `quit`: kill
+	// the process that owns the live pipe port -- by PID, so a replay ET a
+	// previous agent left running is not taken with it.
+	killLiveETHard()
 	// give Windows a moment to release winsock/window/handles.
 	time.Sleep(2 * time.Second)
 	// Even though there is now no ET, recover the pool so the watchdog can

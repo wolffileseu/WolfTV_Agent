@@ -295,6 +295,18 @@ probe but never answers (read timeout) is killed instead of adopted; an ET
 that drops the probe at once is alive and busy with another agent, so the
 probe is retried and the ET adopted — never killed.
 
+The same holds for **`update install`**: the updated agent adopts the running
+live ET, the stream does not drop. A **replay ET** the old agent left behind
+cannot be driven by the new one, so it is closed (polite `quit`, then by PID);
+if OBS was still on the replay scene, the agent cuts back to live.
+
+**ET is killed by PID, never blindly by name.** Live and replay ET share one
+executable name; every WolfTV client keeps its control pipe listening for its
+whole life, so the agent identifies an instance — also one it did not start —
+by the process listening on its pipe port (`/proc` on Linux,
+`GetExtendedTcpTable` on Windows). Only if that lookup fails does it fall back
+to a name sweep that spares the replay PID.
+
 ## Reliability
 
 The box runs unattended for weeks. The agent is built so that no single
@@ -305,7 +317,7 @@ console window — can take the whole agent down silently.
 
 | layer | protection |
 |---|---|
-| **ET pipe** | every write goes through a queue drained by one writer with a `pipe_timeout_sec` deadline — no caller, and no lock holder, ever touches the socket. Reads run on deadlines; the client sends status every 5 s, so `tele_timeout_sec` of silence means its frame loop is dead. A write timeout, a full queue or silence marks the client **hung** → ET is killed (by PID; an adopted ET by name, sparing the replay instance) → the watchdog relaunches it immediately. TCP keepalive `pipe_keepalive_sec`. |
+| **ET pipe** | every write goes through a queue drained by one writer with a `pipe_timeout_sec` deadline — no caller, and no lock holder, ever touches the socket. Reads run on deadlines; the client sends status every 5 s, so `tele_timeout_sec` of silence means its frame loop is dead. A write timeout, a full queue or silence marks the client **hung** → ET is killed by PID (an adopted ET by the PID listening on its pipe port; the replay instance is never hit) → the watchdog relaunches it immediately. TCP keepalive `pipe_keepalive_sec`. |
 | **Locks** | no mutex is held across network I/O. Server probes run before the state lock is taken, deploys are serialised separately, the Twitch hook runs outside the pipeline lock. |
 | **HTTP** | `ReadHeaderTimeout` 5 s, `ReadTimeout` 30 s, `WriteTimeout`, `IdleTimeout`, and a per-route handler timeout. `/status` serves a lock-bounded snapshot (or the cached one, flagged `stale`) and OBS state from a background poller; `/players` comes from a background-refreshed cache. |
 | **OBS** | 3 s dial, 5 s handshake, 5 s per request; the audio monitor drops a half-open websocket after 30 s without events. |

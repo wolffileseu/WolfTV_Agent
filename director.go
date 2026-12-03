@@ -85,9 +85,9 @@ func (in *instance) kill() {
 		in.mu.Unlock()
 		killAdoptedLiveET()
 		in.mu.Lock()
-	case !cfg.ReplayEnabled:
+	case !cfg.ReplayEnabled && in == st:
 		in.mu.Unlock()
-		_ = killProcessByName(cfg.EtExeName)
+		killLiveETHard()
 		in.mu.Lock()
 	}
 }
@@ -122,22 +122,10 @@ func (in *instance) waitExitLocked(d time.Duration) {
 	log.Printf("et[%s]: quit timeout -> hard kill", in.name)
 }
 
-// killAdoptedLiveET kills the adopted live ET by image name, sparing the
-// replay instance's PID. The caller must not hold st.mu or rp.mu (rp.mu is
-// taken briefly here to read the PID).
-func killAdoptedLiveET() {
-	keep := 0
-	if rp != nil {
-		rp.mu.Lock()
-		if rp.etCmd != nil && rp.etCmd.Process != nil {
-			keep = rp.etCmd.Process.Pid
-		}
-		rp.mu.Unlock()
-	}
-	if err := killProcessByNameExcept(cfg.EtExeName, keep); err != nil {
-		log.Println("et[live]: kill adopted ET by name:", err)
-	}
-}
+// killAdoptedLiveET kills the adopted live ET by the PID on its pipe port
+// (name sweep sparing the replay PID only as a fallback). The caller must not
+// hold st.mu or rp.mu (rp.mu is taken briefly to read the replay PID).
+func killAdoptedLiveET() { killLiveETHard() }
 
 // killHung hard-kills an ET whose client stopped servicing its pipe (no quit:
 // it would never be read), then waits briefly for its pipe port to close so a

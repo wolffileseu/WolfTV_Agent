@@ -1419,7 +1419,12 @@ func setupReplay() {
 		directs:    false, // the replay orchestrator drives the camera, not the director
 		feedEvents: false, // replayed demos must NOT pollute the live event feed
 	}
-	goGuarded("pipeline-replay", rp.pipeLoop)
+	// A replay ET left by a previous agent is closed first, off the startup
+	// path; the replay pipeLoop attaches only afterwards.
+	goGuarded("pipeline-replay", func() {
+		retireOrphanReplayET()
+		rp.pipeLoop()
+	})
 	goGuarded("replay-idle-monitor", replayIdleMonitor)
 	log.Printf("replay: enabled -- instance pipe %s, shared homepath %s, profile %s, demo dir %s, dry_run %v",
 		cfg.ReplayPipeAddr, cfg.LiveHomepath, cfg.ReplayProfile, cfg.ReplayDemoDir, cfg.DryRun)

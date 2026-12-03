@@ -125,3 +125,43 @@ func (c *linuxRawConsole) Reapply() { _ = termios(c.fd, syscall.TCSETS, &c.raw) 
 
 // setConsoleIcon is Windows-only (terminal icons are not settable on Linux).
 func setConsoleIcon() {}
+
+// pidListeningOn returns the PID of the process listening on TCP port (any
+// local address), or 0 if none / unknown. Reads /proc: the socket inode from
+// /proc/net/tcp{,6}, then the process whose fd points at it.
+func pidListeningOn(port int) int {
+	inodes := map[string]bool{}
+	for _, f := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(data), "\n")[1:] {
+			fl := strings.Fields(line)
+			if len(fl) < 10 || fl[3] != "0A" { // 0A = LISTEN
+				continue
+			}
+			i := strings.LastIndexByte(fl[1], ':')
+			if p, err := strconv.ParseUint(fl[1][i+1:], 16, 16); err == nil && int(p) == port {
+				inodes["socket:["+fl[9]+"]"] = true
+			}
+		}
+	}
+	if len(inodes) == 0 {
+		return 0
+	}
+	procs, _ := os.ReadDir("/proc")
+	for _, p := range procs {
+		pid, err := strconv.Atoi(p.Name())
+		if err != nil {
+			continue
+		}
+		fds, _ := os.ReadDir("/proc/" + p.Name() + "/fd")
+		for _, fd := range fds {
+			if l, err := os.Readlink("/proc/" + p.Name() + "/fd/" + fd.Name()); err == nil && inodes[l] {
+				return pid
+			}
+		}
+	}
+	return 0
+}

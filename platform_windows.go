@@ -6,6 +6,7 @@ package main
 // Selected automatically by the Go build tag on `go build` for Windows.
 
 import (
+	"encoding/binary"
 	"fmt"
 	"syscall"
 	"time"
@@ -199,4 +200,43 @@ func setConsoleIcon() {
 	if small != 0 && procSetConsoleIcon.Find() == nil {
 		_, _, _ = procSetConsoleIcon.Call(small)
 	}
+}
+
+var procGetExtendedTcpTable = syscall.NewLazyDLL("iphlpapi.dll").NewProc("GetExtendedTcpTable")
+
+// pidListeningOn returns the PID of the process listening on TCP port (IPv4,
+// any local address), or 0 if none / unknown. Uses GetExtendedTcpTable with
+// TCP_TABLE_OWNER_PID_LISTENER: rows of MIB_TCPROW_OWNER_PID (6 x uint32:
+// state, local addr, local port in network order, remote addr, remote port,
+// owning PID).
+func pidListeningOn(port int) int {
+	if procGetExtendedTcpTable.Find() != nil {
+		return 0
+	}
+	const afInet, tcpTableOwnerPidListener = 2, 3
+	size := uint32(64 * 1024)
+	for try := 0; try < 3; try++ {
+		buf := make([]byte, size)
+		r, _, _ := procGetExtendedTcpTable.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)),
+			0, afInet, tcpTableOwnerPidListener, 0)
+		if r == 122 { // ERROR_INSUFFICIENT_BUFFER: size now holds what is needed
+			size += 4096
+			continue
+		}
+		if r != 0 || len(buf) < 4 {
+			return 0
+		}
+		n := int(binary.LittleEndian.Uint32(buf[0:4]))
+		for i := 0; i < n; i++ {
+			off := 4 + i*24
+			if off+24 > len(buf) {
+				break
+			}
+			if int(buf[off+8])<<8|int(buf[off+9]) == port {
+				return int(binary.LittleEndian.Uint32(buf[off+20 : off+24]))
+			}
+		}
+		return 0
+	}
+	return 0
 }
