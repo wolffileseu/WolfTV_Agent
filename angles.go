@@ -551,7 +551,7 @@ func cameraFollowLocked(slot int, why string) {
 			ang.cutBusy, ang.cutTo = false, 0
 			ang.Unlock()
 		}()
-		for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(150 * time.Millisecond) {
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(150 * time.Millisecond) {
 			in.mu.Lock()
 			there := in.followSlotLocked() == slot
 			in.mu.Unlock()

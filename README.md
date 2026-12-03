@@ -42,6 +42,7 @@ One Go binary, Windows and Linux, no runtime dependencies.
 - [Reliability](#reliability) — hang protection, crash restart, autostart, log rotation
 - [Alerts (Discord)](#alerts-discord) · [Self-update](#self-update)
 - [Camera angles](#camera-angles) — 2–4 cameras on the same server, hard cuts, picture in picture
+- [TV servers (ETLTV)](#tv-servers-etltv) — broadcast from an ET:Legacy TV server, no player slots on the game server
 - [Replay cinema](#replay-cinema) — two-instance model, auto-director
 - [PK3 cleanup on rotation](#pk3-cleanup-on-rotation)
 - [Twitch integration](#twitch-integration) · [Chat bridge](#chat-bridge) — game ⇄ panel ⇄ Twitch chat
@@ -789,7 +790,7 @@ applied live.
 
 - **Director cuts** (auto): when the director picks a new player it cuts to
   the angle that already follows that player; otherwise it points a free angle there
-  and cuts as soon as that camera is there (≤ 3 s). The angles that are off air
+  and cuts as soon as that camera is there (≤ 5 s). The angles that are off air
   are kept on the next-hottest players the program angle is not on.
   Off = the panel cuts, the director moves only the camera on air.
 - **Picture in picture** (agent's own stream on Linux): a second angle small in
@@ -817,6 +818,37 @@ applied live.
 - Angles survive an agent restart like the live ET (taken over by their pipe
   port, `angle_pipe_base`). An angle the server dropped is restarted after
   20 s.
+
+## TV servers (ETLTV)
+
+ET:Legacy (2.83+) can relay a match through a **TV server**: the TV server
+joins the game server as one slave (`ETLTV`) and receives the whole game;
+any number of spectators then join the TV server instead of the game server.
+The broadcast and all camera angles work there like on a normal server —
+`/start` or `/switch` to the TV server's `ip:port` (panel: *Control → Manual
+switch* or an event). On the game server only the one TV slot is taken, however many cameras
+run.
+
+Setting up a TV server (by whoever runs the game server):
+
+```
+# game server (server.cfg)
+set sv_etltv_maxslaves 1
+set sv_etltv_password "<secret>"
+
+# TV server: ET:Legacy etlded with tvgame.mp.<arch>.so in the mod folder
+etlded +set net_port 27961 +set fs_game legacy +tv connect <gameserver:port> <secret>
+```
+
+Tested with ET:Legacy 2.86.2 (game + TV server) and WolfTV 1.5.0: the
+cameras follow the players, report `following_slot`, the director and the
+angle cuts work, the game chat reaches the chat bridge. Differences to a game
+server: the TV server shows its own HUD (both teams, player panels); what the
+agent says into the game (watch page, Twitch `!say`) reaches only the TV
+server's spectators, not the players; a server query of the TV server lists
+its spectators (the cameras), not the players. Both servers need the ET:Legacy
+engine; the TV server runs the `legacy` mod's `tvgame` — game servers with
+other mods (silEnT, NoQuarter, …) are untested.
 
 ## Replay cinema
 
