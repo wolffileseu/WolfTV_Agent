@@ -158,7 +158,7 @@ within `http_handler_timeout_sec` (default 10 s) or return `503`; `/start`,
 | `/follow` | POST | point the camera at a player slot |
 | `/exec` | POST | send a console command to the live client |
 | `/events` | GET | live feed: kills, highlights, demo segments |
-| `/scene` | GET/POST | read / switch the OBS program scene |
+| `/scene` | GET/POST | read / switch the OBS program scene; without OBS the agent's own live / replay / standby picture |
 | `/stream/config` | GET/POST | stream quality: resolution, fps, bitrate, encoder, x264 preset, GPU rendering — applied live, kept in `stream.json` ([details](#stream-quality-and-gpu)) |
 | `/stream/hw` | GET | detected GPUs and usable encoders; `?refresh=1` tests again (a few seconds) |
 | `/preview` | GET | JPEG screenshot of the current OBS scene |
@@ -222,7 +222,7 @@ most important keys:
 | `et_path`, `et_exe_name`, `et_args` | — / `wolftv.exe` | ET binary and launch args; pin every cvar the live instance depends on in `et_args` |
 | `resolution` | — | `480p` / `540p` / `720p` / `900p` / `1080p` / `1440p` / `2160p`, see below; the panel overrides it |
 | `obs_addr`, `obs_password`, `obs_path` | `localhost:4455` | obs-websocket; `obs_path` lets the agent launch OBS |
-| `obs_enabled` | `true` | `false` = run without OBS (headless server, see below): scene cuts skipped, `/scene` and `/preview` answer 409; with `stream_url` the agent streams with ffmpeg; needs a restart |
+| `obs_enabled` | `true` | `false` = run without OBS (headless server, see below): when the agent streams it switches the picture itself, `/preview` answers 409; with `stream_url` the agent streams with ffmpeg; needs a restart |
 | `scene_live`, `scene_replay`, `scene_standby` | `Live` | OBS scene names |
 | `pipe_addr` | — | live client control pipe (`cl_wtvPort`), e.g. `127.0.0.1:8790` |
 | `dir_min_sec`, `dir_max_sec` | 120 / 300 | camera switch interval |
@@ -407,6 +407,40 @@ On **Windows** ffmpeg records the virtual cable of the OBS setup: ET plays to
 *CABLE Input*, ffmpeg records the DirectShow device whose name contains
 `audio_input` (default `CABLE Output`).
 
+### Scenes, overlay and replays without OBS
+
+What OBS scenes and the browser overlay do, the agent does itself (Linux and
+Docker, `obs_enabled: false` with `stream_url`):
+
+- **Scenes.** The live ET, the replay ET and a **standby picture** all sit on
+  the rectangle ffmpeg records (top left of the virtual screen). Xvfb has no
+  window manager, so the agent raises the window that should be on air
+  (X protocol, every 0.4 s). `POST /scene {"scene":"live|replay|standby"}`
+  and the replay director work as with OBS; `GET /scene` answers
+  `{"scene":"live","on_air":"standby"}`.
+- **Standby** is on air whenever the live picture is not worth showing: the
+  broadcast is stopped, ET is connecting / downloading / disconnected or not
+  running, or `standby` was chosen. Default picture: the WolfTV logo on a dark
+  background; put your own **`standby.png`** (any size, scaled to cover) next
+  to `config.json`.
+- **Overlay.** ffmpeg draws two text lines: top left the server name and map
+  (`REPLAY` during a replay, `Switching server ...` / `Back soon` on standby),
+  bottom left the followed player; top right the logo. The agent writes the
+  texts to `overlay/top.txt` and `overlay/bottom.txt`, ffmpeg re-reads them
+  every frame. Own logo: **`logo.png`**; own font: **`font.ttf`** (both next
+  to `config.json`; default DejaVu Sans Bold — `setup` and the Docker image
+  install it). Panel → System → Stream quality switches text and logo on/off
+  (`stream.json` keys `overlay`, `logo`: `on|off`; the stream restarts).
+- **Replays** play in the replay ET (window `replay_title`), which the agent
+  puts on air for the replay and takes off afterwards; the help box of demo
+  playback is switched off (`demo_infoWindow 0`). The replay itself is
+  silent, the live game sound keeps playing underneath. A replay needs a
+  second ET: `setup` sets `replay_enabled` to `true` only when it finds a GPU
+  — on a CPU-only box both ETs share the cores.
+
+On **Windows without OBS** ffmpeg records one window by its title: the
+overlay works, standby and replays are not switched (use OBS for those).
+
 ### One command: `wolftv-agent setup`
 
 ```sh
@@ -485,7 +519,7 @@ box a GPU (an iGPU is enough) — see [Stream quality and GPU](#stream-quality-a
 
 | key | default | |
 |---|---|---|
-| `obs_enabled` | `true` | `false` = no OBS: no scenes, `/scene` and `/preview` answer 409, no OBS alerts |
+| `obs_enabled` | `true` | `false` = no OBS: the agent switches live/replay/standby itself when it streams ([above](#scenes-overlay-and-replays-without-obs)), `/preview` answers 409, no OBS alerts |
 | `stream_url` | — | with `obs_enabled: false`: ffmpeg streams the ET screen here, e.g. `rtmp://live.twitch.tv/app/<stream key>` (kept out of logs and `/status`) |
 | `stream_bitrate_kbps` | `3500` | video bitrate (6000 for 1080p) |
 | `stream_fps` | `30` | stream frame rate |

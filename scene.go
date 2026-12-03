@@ -14,7 +14,8 @@ import (
 // setScene switches the OBS program scene by name.
 func setScene(name string) error {
 	if !obsOn() {
-		return nil // no OBS: a scene cut is a no-op (replays still play)
+		screenWant(name) // no OBS: the agent raises the right window (overlay.go)
+		return nil
 	}
 	c, err := obsClient()
 	if err != nil {
@@ -45,6 +46,9 @@ func currentScene() string {
 // "standby") to the configured OBS scene names. Any other value is passed
 // through unchanged, so an operator can switch to an arbitrary scene.
 func resolveScene(want string) string {
+	if !obsOn() && (want == "live" || want == "replay" || want == "standby") {
+		return want // no OBS: the agent's own scenes (overlay.go)
+	}
 	switch want {
 	case "live":
 		return cfg.SceneLive
@@ -62,8 +66,12 @@ func handleScene(w http.ResponseWriter, r *http.Request) {
 	if !auth(w, r) {
 		return
 	}
-	if !obsOn() {
-		writeJSON(w, 409, map[string]string{"error": "OBS is disabled (obs_enabled false)"})
+	if !obsOn() && !ffmpegStreamOn() {
+		writeJSON(w, 409, map[string]string{"error": "OBS is disabled (obs_enabled false) and the agent does not stream"})
+		return
+	}
+	if r.Method == http.MethodGet && !obsOn() {
+		writeJSON(w, 200, screenStatus())
 		return
 	}
 	if r.Method == http.MethodGet {

@@ -40,6 +40,9 @@ type StreamSettings struct {
 	Encoder     string `json:"encoder,omitempty"`
 	Preset      string `json:"preset,omitempty"`
 	GPURender   string `json:"gpu_render,omitempty"`
+	// without OBS: text overlay (server, map, player) and logo, on|off (default on)
+	Overlay string `json:"overlay,omitempty"`
+	Logo    string `json:"logo,omitempty"`
 }
 
 var (
@@ -70,6 +73,13 @@ func validStreamSettings(s *StreamSettings) error {
 	s.Encoder = strings.ToLower(strings.TrimSpace(s.Encoder))
 	s.Preset = strings.ToLower(strings.TrimSpace(s.Preset))
 	s.GPURender = strings.ToLower(strings.TrimSpace(s.GPURender))
+	s.Overlay = strings.ToLower(strings.TrimSpace(s.Overlay))
+	s.Logo = strings.ToLower(strings.TrimSpace(s.Logo))
+	for _, v := range []string{s.Overlay, s.Logo} {
+		if v != "" && v != "on" && v != "off" {
+			return fmt.Errorf("overlay / logo: on or off")
+		}
+	}
 	switch {
 	case s.Resolution != "" && !oneOf(s.Resolution, resolutionOrder):
 		return fmt.Errorf("resolution: one of %s", strings.Join(resolutionOrder, ", "))
@@ -274,6 +284,9 @@ func streamConfigView() map[string]any {
 	}
 	_, why := gpuRenderPrefix()
 	m["render"] = why
+	if !obsOn() {
+		m["screen_control"] = screenStatus()
+	}
 	hwCache.Lock()
 	h0 := hwCache.info
 	hwCache.Unlock()
@@ -308,8 +321,10 @@ func updateStreamSettings(patch []byte) (notes []string, err error) {
 			return nil, fmt.Errorf("%s does not fit the virtual screen (%dx%d) -- run `wolftv-agent setup` again (new setups get a 4K screen)", next.Resolution, sw, sh)
 		}
 	}
+	prev := sset.cur
 	sset.cur = next
 	sset.Unlock()
+	pictureChanged := prev.Overlay != next.Overlay || prev.Logo != next.Logo
 	b, _ := json.MarshalIndent(next, "", "  ")
 	if err := os.WriteFile(streamSettingsFile()+".tmp", append(b, '\n'), 0644); err == nil {
 		_ = os.Rename(streamSettingsFile()+".tmp", streamSettingsFile())
@@ -334,7 +349,7 @@ func updateStreamSettings(patch []byte) (notes []string, err error) {
 		if old.StreamBitrateKbps != now.StreamBitrateKbps || old.StreamEncoder != now.StreamEncoder {
 			notes = append(notes, "bitrate and encoder are set in OBS itself (Settings -> Output) when OBS streams")
 		}
-	} else if ffmpegStreamOn() && (resChanged || old.StreamFPS != now.StreamFPS || old.StreamBitrateKbps != now.StreamBitrateKbps ||
+	} else if ffmpegStreamOn() && (resChanged || pictureChanged || old.StreamFPS != now.StreamFPS || old.StreamBitrateKbps != now.StreamBitrateKbps ||
 		old.StreamEncoder != now.StreamEncoder || old.StreamPreset != now.StreamPreset) {
 		if ffmpegRestart() {
 			notes = append(notes, "stream restarted with the new settings (a few seconds gap)")

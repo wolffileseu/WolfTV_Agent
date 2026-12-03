@@ -268,17 +268,17 @@ type pkgPlan struct {
 func packagePlans() []pkgPlan {
 	return []pkgPlan{
 		{"apt-get", []string{"apt-get", "update"}, []string{"env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "--no-install-recommends"},
-			[]string{"xvfb", "libgl1-mesa-dri", "ffmpeg", "x11-apps", "ca-certificates", "pulseaudio"}},
+			[]string{"xvfb", "libgl1-mesa-dri", "ffmpeg", "x11-apps", "ca-certificates", "pulseaudio", "fonts-dejavu-core"}},
 		{"dnf", nil, []string{"dnf", "install", "-y"},
-			[]string{"xorg-x11-server-Xvfb", "mesa-dri-drivers", "ffmpeg|ffmpeg-free", "xwd|xorg-x11-apps", "pulseaudio"}},
+			[]string{"xorg-x11-server-Xvfb", "mesa-dri-drivers", "ffmpeg|ffmpeg-free", "xwd|xorg-x11-apps", "pulseaudio", "dejavu-sans-fonts"}},
 		{"yum", nil, []string{"yum", "install", "-y"},
-			[]string{"xorg-x11-server-Xvfb", "mesa-dri-drivers", "ffmpeg|ffmpeg-free", "xorg-x11-apps", "pulseaudio"}},
+			[]string{"xorg-x11-server-Xvfb", "mesa-dri-drivers", "ffmpeg|ffmpeg-free", "xorg-x11-apps", "pulseaudio", "dejavu-sans-fonts"}},
 		{"zypper", []string{"zypper", "--non-interactive", "refresh"}, []string{"zypper", "--non-interactive", "install"},
-			[]string{"xorg-x11-server-Xvfb|xvfb-run", "Mesa-dri", "ffmpeg-7|ffmpeg-6|ffmpeg-5|ffmpeg-4", "xwd", "pulseaudio"}},
+			[]string{"xorg-x11-server-Xvfb|xvfb-run", "Mesa-dri", "ffmpeg-7|ffmpeg-6|ffmpeg-5|ffmpeg-4", "xwd", "pulseaudio", "dejavu-fonts"}},
 		{"pacman", []string{"pacman", "-Sy"}, []string{"pacman", "-S", "--noconfirm", "--needed"},
-			[]string{"xorg-server-xvfb", "mesa", "ffmpeg", "xorg-xwd", "pulseaudio"}},
+			[]string{"xorg-server-xvfb", "mesa", "ffmpeg", "xorg-xwd", "pulseaudio", "ttf-dejavu"}},
 		{"apk", []string{"apk", "update"}, []string{"apk", "add"},
-			[]string{"xvfb", "mesa-dri-gallium", "ffmpeg", "xwd", "gcompat", "pulseaudio"}},
+			[]string{"xvfb", "mesa-dri-gallium", "ffmpeg", "xwd", "gcompat", "pulseaudio", "font-dejavu"}},
 	}
 }
 
@@ -657,8 +657,8 @@ func writeSetupConfig(path string, o *setupOpts, etBin string) (string, error) {
 		{"stream_bitrate_kbps", bitrate},
 		{"stream_fps", 30},
 		{"stream_preset", "veryfast"},
-		{"_comment_replay", "A replay needs a second ET -- too much for a CPU without a GPU; switch on with care."},
-		{"replay_enabled", false},
+		{"_comment_replay", "Replays play in a second ET; the agent puts its window on air (no OBS needed). On by default with a GPU -- on a CPU-only box both ETs share the cores."},
+		{"replay_enabled", (&hwInfo{GPUs: listGPUs()}).realGPU() != nil},
 		{"replay_pipe_addr", "127.0.0.1:8791"},
 		{"live_homepath", home},
 		{"update_mode", "notify"},

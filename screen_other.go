@@ -1,0 +1,15 @@
+//go:build !linux
+
+package main
+
+import (
+	"errors"
+	"image"
+)
+
+// Windows streams one window by title (gdigrab): no stacking, no standby.
+func screenShow(display, target, liveTitle, replayTitle string, rect image.Rectangle) (bool, bool, error) {
+	return false, false, errors.New("not supported on this system")
+}
+
+const screenSupported = false

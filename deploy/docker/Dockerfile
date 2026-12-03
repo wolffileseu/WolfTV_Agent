@@ -6,7 +6,7 @@ FROM debian:trixie-slim
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      ca-certificates curl tini xvfb x11-apps libgl1-mesa-dri ffmpeg pulseaudio \
+      ca-certificates curl tini xvfb x11-apps libgl1-mesa-dri ffmpeg pulseaudio fonts-dejavu-core \
       libgl1 libegl1 libx11-6 libxext6 libasound2t64 libpulse0 libwayland-client0 libxkbcommon0 \
       mesa-va-drivers intel-media-va-driver vainfo libglu1-mesa libxv1 libxtst6 \
  && rm -rf /var/lib/apt/lists/*

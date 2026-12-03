@@ -281,9 +281,10 @@ func buildReplayArgs(base []string, homepath, mod, profile, title string, port i
 	out = setArg(out, "cl_wtvFallback", "0") // no fallback director on replay
 	// Sharing the homepath means sharing files. Keep the replay instance from
 	// touching the ones the live instance owns:
-	out = setArg(out, "s_initsound", "0") // no second process fighting for the audio device
-	out = setArg(out, "db_mode", "1")     // in-memory DB, do not open the shared etl.db
-	out = setArg(out, "logfile", "0")     // etconsole.log is opened truncating -- would eat live's log
+	out = setArg(out, "s_initsound", "0")     // no second process fighting for the audio device
+	out = setArg(out, "db_mode", "1")         // in-memory DB, do not open the shared etl.db
+	out = setArg(out, "logfile", "0")         // etconsole.log is opened truncating -- would eat live's log
+	out = setArg(out, "demo_infoWindow", "0") // no "DEMO CONTROLS" help box on air
 	if profile != "" {
 		// cl_profile moves the startup config exec and the profile.pid out of
 		// the way; com_pidfile is set explicitly because cl_profile is CVAR_ROM

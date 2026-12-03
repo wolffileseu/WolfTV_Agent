@@ -101,6 +101,7 @@ type ffOpts struct {
 	Render  string // VAAPI render node
 	Windows bool
 	Audio   []string // ffmpeg input args for the sound; nil = silence
+	Overlay overlayParts
 }
 
 // ffmpegArgs builds the command line. Pure (tested).
@@ -129,15 +130,15 @@ func ffmpegArgs(o ffOpts) []string {
 	kb := strconv.Itoa(o.Kbps) + "k"
 	switch o.Encoder {
 	case "nvenc":
-		a = append(a, "-vf", scale+",format=yuv420p", "-c:v", "h264_nvenc", "-preset", "p4", "-tune", "ll", "-rc", "cbr")
+		a = append(a, "-vf", overlayFilter(o.Overlay, scale, ",format=yuv420p"), "-c:v", "h264_nvenc", "-preset", "p4", "-tune", "ll", "-rc", "cbr")
 	case "vaapi":
-		a = append(a, "-vf", scale+",format=nv12,hwupload", "-c:v", "h264_vaapi", "-rc_mode", "CBR")
+		a = append(a, "-vf", overlayFilter(o.Overlay, scale, ",format=nv12,hwupload"), "-c:v", "h264_vaapi", "-rc_mode", "CBR")
 	case "qsv":
-		a = append(a, "-vf", scale+",format=nv12", "-c:v", "h264_qsv", "-preset", "veryfast")
+		a = append(a, "-vf", overlayFilter(o.Overlay, scale, ",format=nv12"), "-c:v", "h264_qsv", "-preset", "veryfast")
 	case "amf":
-		a = append(a, "-vf", scale+",format=yuv420p", "-c:v", "h264_amf", "-usage", "lowlatency", "-rc", "cbr")
+		a = append(a, "-vf", overlayFilter(o.Overlay, scale, ",format=yuv420p"), "-c:v", "h264_amf", "-usage", "lowlatency", "-rc", "cbr")
 	default:
-		a = append(a, "-vf", scale, "-c:v", "libx264", "-preset", o.Preset, "-pix_fmt", "yuv420p")
+		a = append(a, "-vf", overlayFilter(o.Overlay, scale, ""), "-c:v", "libx264", "-preset", o.Preset, "-pix_fmt", "yuv420p")
 	}
 	a = append(a, "-b:v", kb, "-maxrate", kb, "-bufsize", strconv.Itoa(2*o.Kbps)+"k",
 		"-g", strconv.Itoa(2*o.FPS), "-keyint_min", strconv.Itoa(2*o.FPS))
@@ -330,10 +331,15 @@ func ffmpegLoop() {
 		setupStreamAudio()
 		audioIn, audioEnv := ffmpegAudioInput()
 		ox, oy := etWindowOffset(cfg.EtArgs)
+		ov, ovNote := prepareOverlay(w, h)
+		if ovNote != "" {
+			log.Println("stream:", ovNote)
+		}
 		args := ffmpegArgs(ffOpts{Display: os.Getenv("DISPLAY"), X: ox, Y: oy, Title: title, URL: cfg.StreamURL, W: w, H: h,
 			FPS: cfg.StreamFPS, Kbps: cfg.StreamBitrateKbps, Preset: cfg.StreamPreset, Encoder: enc, Render: render,
-			Windows: runtime.GOOS == "windows", Audio: audioIn})
+			Windows: runtime.GOOS == "windows", Audio: audioIn, Overlay: ov})
 		c := exec.Command(path, args...)
+		c.Dir = overlayDir() // overlay files by relative name
 		if len(audioEnv) > 0 {
 			c.Env = append(os.Environ(), audioEnv...)
 		}
@@ -392,6 +398,7 @@ func setupFFmpegStream() {
 	}
 	setupStreamAudio()
 	goGuarded("ffmpeg-stream", ffmpegLoop)
+	goGuarded("screen", screenLoop)
 	st.mu.Lock()
 	desired := st.desired
 	st.mu.Unlock()
