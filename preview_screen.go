@@ -82,6 +82,8 @@ func screenPreview(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 	c := exec.CommandContext(ctx, path, args...)
+	// the folder exists once a stream ran; a camera that never streamed has none yet
+	_ = os.MkdirAll(overlayDir(), 0755)
 	c.Dir = overlayDir()
 	hideWindow(c)
 	var out, errb bytes.Buffer

@@ -483,7 +483,8 @@ and used from its next stream start.
 - **Preview.** `GET /preview` grabs one frame of exactly what ffmpeg streams
   (same rectangle or window, same overlay) and returns a JPEG — the panel's
   *Preview* page shows it every few seconds. At most one grab at a time; a
-  picture younger than a second is served again.
+  picture younger than a second is served again. Works also on a camera that
+  never streamed (no `stream_url`), e.g. a second camera of the panel.
 - **Sound level.** ffmpeg measures the peak level of the sound it sends five
   times a second (`astats`). `/status` → `audio` shows it (`level`, `db`,
   `silent_sec`, `ok`), the panel shows a meter. Below −80 dB for
