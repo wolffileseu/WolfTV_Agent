@@ -38,6 +38,12 @@ func reexec() error {
 // reexecAs starts exe as the replacement; reason reaches the new process (its
 // start alert says why it started) via WTV_RESTART_REASON.
 func reexecAs(exe, reason string) error {
+	if s := os.Getenv("WTV_SUPERVISOR"); s != "" {
+		// systemd (Restart=always) or the container's loop starts the next
+		// agent as soon as this one exits: spawning one here would run two.
+		log.Printf("restart: supervised by %s -- exiting, the supervisor starts the new agent", s)
+		return nil
+	}
 	cwd, err := os.Getwd()
 	if err != nil {
 		return err
@@ -75,7 +81,9 @@ func handleRestart(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]string{"error": "re-exec failed: " + err.Error()})
 		return
 	}
-	log.Println("restart: replacement spawned; live ET left running for it to adopt -- exiting")
+	if os.Getenv("WTV_SUPERVISOR") == "" {
+		log.Println("restart: replacement spawned; live ET left running for it to adopt -- exiting")
+	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 	// exit after the response has a moment to flush.
 	goGuarded("restart-exit", func() {

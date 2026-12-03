@@ -170,9 +170,14 @@ func handleStart(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !obsOn() {
-		setOverlayURL(req.OverlayURL)
+		if ffmpegStreamOn() {
+			ffmpegStreamStart()
+			log.Println("started on", target, "-- streaming with ffmpeg to", maskStreamURL(cfg.StreamURL))
+			writeJSON(w, 200, map[string]any{"ok": true, "server": target, "streaming": true, "note": "no OBS: streaming with ffmpeg"})
+			return
+		}
 		log.Println("started on", target, "-- OBS disabled, ET only (no stream)")
-		writeJSON(w, 200, map[string]any{"ok": true, "server": target, "streaming": false, "note": "obs_enabled is false: ET only, no stream"})
+		writeJSON(w, 200, map[string]any{"ok": true, "server": target, "streaming": false, "note": "obs_enabled is false and no stream_url: ET only, no stream"})
 		return
 	}
 
@@ -274,6 +279,7 @@ func handleStop(w http.ResponseWriter, r *http.Request) {
 	if rp != nil {
 		replay.stop()
 	}
+	ffmpegStreamStop()
 
 	if obs, err := obsClient(); err == nil {
 		_, _ = obs.Stream.StopStream()
@@ -368,6 +374,10 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 	resp["obs_up"] = obsUp
 	resp["obs_enabled"] = obsOn()
 	resp["streaming"] = streaming
+	if ffmpegStreamOn() {
+		resp["streaming"] = ffmpegStreaming()
+		resp["stream"] = ffmpegStatus()
+	}
 	if !checked.IsZero() {
 		resp["obs_checked_sec"] = int(time.Since(checked).Seconds())
 	}
@@ -574,6 +584,10 @@ func main() {
 		fmt.Println(version)
 		os.Exit(0)
 	}
+	// `wolftv-agent setup`: install everything for a headless Linux box.
+	if len(os.Args) > 1 && os.Args[1] == "setup" {
+		os.Exit(runSetup(os.Args[2:]))
+	}
 	// Backstop for a panic on the main goroutine itself (config parse, HTTP
 	// serve). recover() cannot catch fatal runtime errors ("concurrent map
 	// writes", OOM) or os.Exit -- for those the stderr redirect from the
@@ -629,6 +643,7 @@ func main() {
 	goGuarded("auto-director", autoDirectorLoop) // auto-replay director; inert unless auto_replay enabled
 	setupTwitch()                                // title + markers; no-op unless twitch_enabled
 	setupChat()                                  // chat bridge (chat.json); off until enabled by the panel
+	setupFFmpegStream()                          // no OBS + stream_url: ffmpeg streams the ET screen
 	// Every route has a hard deadline: a stuck handler answers 503 instead of
 	// holding the client (overlay.php, the panel) forever. /start, /switch and
 	// /stop legitimately take long (ET launch, OBS start, server probes).

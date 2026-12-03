@@ -70,6 +70,8 @@ type releaseAsset struct {
 	Name string `json:"name"`
 	URL  string `json:"browser_download_url"`
 	Size int64  `json:"size"`
+	// Digest is GitHub's "sha256:<hex>" of the asset (newer releases).
+	Digest string `json:"digest"`
 }
 
 type releaseInfo struct {

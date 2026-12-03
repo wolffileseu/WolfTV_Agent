@@ -27,6 +27,13 @@ type Config struct {
 	// ObsEnabled false runs the agent without OBS (headless Linux test box):
 	// ET, director, chat, replays work; no stream, scenes and preview are no-ops.
 	ObsEnabled *bool `json:"obs_enabled,omitempty"`
+	// Streaming without OBS (Linux, obs_enabled false): ffmpeg grabs the X
+	// display ET draws into and pushes to stream_url (rtmp://.../app/<key>).
+	StreamURL         string `json:"stream_url"`
+	StreamBitrateKbps int    `json:"stream_bitrate_kbps"` // 3500
+	StreamFPS         int    `json:"stream_fps"`          // 30
+	StreamPreset      string `json:"stream_preset"`       // x264 preset, veryfast
+	FFmpegPath        string `json:"ffmpeg_path"`         // "ffmpeg" (PATH)
 
 	// OBS scenes used for cutting the broadcast
 	SceneLive    string `json:"scene_live"`    // main scene (default "Live")

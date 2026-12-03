@@ -1,0 +1,16 @@
+# docker compose up -d --build   then   docker compose logs   (shows the agent token on the first start)
+services:
+  wolftv:
+    build: .
+    image: wolftv-headless
+    container_name: wolftv
+    restart: unless-stopped
+    ports:
+      - "8788:8788"          # agent HTTP API for the panel -- firewall it to the panel's IP
+    volumes:
+      - ./data:/data         # client, config.json, logs (created on the first start)
+      - ./paks:/paks:ro      # put pak0.pk3 pak1.pk3 pak2.pk3 from the original ET here
+    environment:
+      WOLFTV_RESOLUTION: "720p"   # 720p recommended without a GPU
+      TWITCH_STREAM_KEY: ""       # used only when config.json is created; later: edit data/agent/config.json
+    shm_size: "256m"

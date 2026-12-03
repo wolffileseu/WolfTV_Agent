@@ -193,6 +193,7 @@ the first reachable (and, with `skip_empty`, non-empty) server wins.
 | `audio` | `{monitor, level, silent_sec, ok, default_device, device_ok}` |
 | `obs_up`, `streaming`, `obs_checked_sec` | OBS state from the background poller and its age |
 | `obs_enabled` | `false` when the agent runs without OBS |
+| `stream` | ffmpeg stream (no OBS): `running`, `uptime_sec`, `restarts`, `last_error`, masked `target` |
 | `liveness` | seconds since each core loop last ticked (`director`, `pipeline-live`, `pipeline-replay`, `watchdog`, `alerts`) |
 | `pipe_hung_count`, `last_hung` | how often the live client was found hung, and the last reason |
 | `console_dropped_lines` | console lines dropped because the console window was blocked (the log file has them) |
@@ -218,7 +219,7 @@ most important keys:
 | `et_path`, `et_exe_name`, `et_args` | — / `wolftv.exe` | ET binary and launch args; pin every cvar the live instance depends on in `et_args` |
 | `resolution` | — | `720p` / `1080p` / `1440p` / `2160p`, see below |
 | `obs_addr`, `obs_password`, `obs_path` | `localhost:4455` | obs-websocket; `obs_path` lets the agent launch OBS |
-| `obs_enabled` | `true` | `false` = run without OBS (headless test box, see below): no stream, scene cuts skipped, `/scene` and `/preview` answer 409, no OBS/stream alerts; needs a restart |
+| `obs_enabled` | `true` | `false` = run without OBS (headless server, see below): scene cuts skipped, `/scene` and `/preview` answer 409; with `stream_url` the agent streams with ffmpeg; needs a restart |
 | `scene_live`, `scene_replay`, `scene_standby` | `Live` | OBS scene names |
 | `pipe_addr` | — | live client control pipe (`cl_wtvPort`), e.g. `127.0.0.1:8790` |
 | `dir_min_sec`, `dir_max_sec` | 120 / 300 | camera switch interval |
@@ -320,33 +321,98 @@ by the process listening on its pipe port (`/proc` on Linux,
 `GetExtendedTcpTable` on Windows). Only if that lookup fails does it fall back
 to a name sweep that spares the replay PID.
 
-## Headless Linux server (test box, no screen, no OBS)
+## Headless Linux server (no screen, no OBS) — `setup` and Docker
 
-The agent and the WolfTV client run on a Linux server without a monitor: the
-client draws into a virtual X screen (Xvfb, software OpenGL via Mesa), and with
-`"obs_enabled": false` the agent leaves OBS out — ET, director, chat bridge,
-rotation and replays work, nothing is streamed. Good for testing; for a real
-24/7 stream use a machine with a GPU and OBS.
+The agent and the WolfTV client run on a Linux server without a monitor or
+GPU: the client draws into a virtual X screen (Xvfb, software OpenGL via
+Mesa), and the agent streams that screen itself with **ffmpeg** (x264 →
+RTMP/Twitch) — OBS would cost too much CPU there. No scenes and no overlay in
+this mode; the audio track is silence.
+
+### One command: `wolftv-agent setup`
 
 ```sh
-sudo apt install xvfb libgl1-mesa-dri          # Debian/Ubuntu
-# client: unpack WolfTV-<ver>-linux-x86_64.tar.gz to /opt/wolftv,
-# copy pak0.pk3 pak1.pk3 pak2.pk3 into /opt/wolftv/etmain, then:
-/opt/wolftv/wolftv-setup.sh --check             # missing runtime libraries?
-Xvfb :140 -screen 0 1280x720x24 -nolisten tcp &  # any free display number
-DISPLAY=:140 SDL_AUDIODRIVER=dummy ./wolftv-agent config.json
+curl -fsSLO https://github.com/wolffileseu/WolfTV_Agent/releases/latest/download/wolftv-agent
+chmod +x wolftv-agent && ./wolftv-agent setup
 ```
 
-`config.json` (from `config.example.linux.json`): `"et_path": "/opt/wolftv/wolftv.x86_64"`,
-`"et_exe_name": "wolftv.x86_64"`, `"obs_enabled": false`, `"resolution": "720p"`,
-and `+set s_initsound 0` in `et_args` (no sound card). As a systemd service put
-`Environment=DISPLAY=:140 SDL_AUDIODRIVER=dummy` in the unit and start Xvfb
-from its own unit. To look at the screen: `xwd -display :140 -root` or a VNC
-server on the display (`x11vnc -display :140 -localhost`, then an SSH tunnel).
+It asks a few questions (every one has a flag, `-yes` takes the defaults) and
 
-Tested: client 1.4.0 + agent on Debian 13 under Xvfb — connect and map
-download, spectating, chat into the game, agent restart with adoption, server
-switch reusing the adopted ET, manual start ending a stray ET.
+1. installs **Xvfb, Mesa (software OpenGL), ffmpeg** with the distro's package
+   manager — apt, dnf, yum, zypper, pacman or apk (sudo, asked first);
+2. downloads the **latest WolfTV client** for the CPU (x86_64, aarch64,
+   i386), checks it, unpacks it and runs its `wolftv-setup.sh` for the client
+   libraries;
+3. finds and copies the **ET game data** (`pak0.pk3 pak1.pk3 pak2.pk3`, not
+   freely distributable — `-paks DIR`);
+4. writes **`config.json`** (random token, `obs_enabled: false`, your
+   Twitch stream key, 720p, CPU-friendly ET settings) — an existing one is
+   never touched;
+5. installs and starts **systemd services** `wolftv-xvfb` and `wolftv-agent`
+   (`KillMode=process`: restarting or updating the agent leaves ET and ffmpeg
+   running, the new agent adopts both). Without systemd it writes `start.sh`.
+
+At the end it prints the agent URL and token for the panel. Tested in fresh
+containers of Debian 13, Ubuntu 24.04, Fedora 42, Arch and openSUSE
+Tumbleweed. Alpine (musl) gets `gcompat`, but use Docker there. ffmpeg on
+RHEL/Alma/Rocky needs RPM Fusion.
+
+Flags: `-dir` (default `/opt/wolftv` as root, `~/wolftv` otherwise), `-paks`,
+`-resolution 720p|1080p`, `-stream-key`, `-stream-url`, `-display`, `-listen`,
+`-yes`, `-no-packages`, `-no-service`, `-no-client-download`, `-docker`.
+
+### Docker
+
+[`deploy/docker/`](deploy/docker) has a Dockerfile (Debian, Xvfb, Mesa,
+ffmpeg, the latest agent release verified against `SHA256SUMS`) and a
+compose file:
+
+```sh
+cd deploy/docker
+mkdir paks && cp /path/to/etmain/pak?.pk3 paks/
+# set TWITCH_STREAM_KEY in docker-compose.yml, then
+docker compose up -d --build
+docker compose logs | grep token     # agent token for the panel
+```
+
+The first start downloads the client into `./data` and writes
+`./data/agent/config.json`; later starts update the client when there is a
+newer release and keep the config. Agent updates (`update install`) land in
+the volume too.
+
+### How much CPU — measured
+
+Software rendering is the bottleneck. On 4 cores (Intel i7-8700, Debian 13,
+llvmpipe), real client, spectating:
+
+| ET at | default graphics | CPU-friendly settings (what setup writes) | with x264 stream running |
+|---|---|---|---|
+| 1080p | 6 fps | 17 fps | — (not usable) |
+| 720p | — | 30 fps | **26–28 fps, stream 30 fps**, ~2.9 cores, ~800 MB RAM |
+
+So: **720p works on 4 vCPU, 1080p does not** without a GPU. A VPS vCPU is
+often slower than a desktop core — expect a little less. For 1080p use a
+machine with a graphics card (Windows + OBS, as in the guide).
+
+### Streaming without OBS — keys
+
+| key | default | |
+|---|---|---|
+| `obs_enabled` | `true` | `false` = no OBS: no scenes, `/scene` and `/preview` answer 409, no OBS alerts |
+| `stream_url` | — | with `obs_enabled: false`: ffmpeg streams the ET screen here, e.g. `rtmp://live.twitch.tv/app/<stream key>` (kept out of logs and `/status`) |
+| `stream_bitrate_kbps` | `3500` | video bitrate (6000 for 1080p) |
+| `stream_fps` | `30` | stream frame rate |
+| `stream_preset` | `veryfast` | x264 preset (`superfast`/`ultrafast` = less CPU, worse picture) |
+| `ffmpeg_path` | `ffmpeg` | |
+
+`/start` starts ET and the stream, `/stop` ends both; ffmpeg is restarted if
+it drops (`/status` → `stream`). The agent screen is `$DISPLAY`; ET's window
+must sit at 0,0 of it (it does under Xvfb). Agent restarts under systemd or
+Docker set `WTV_SUPERVISOR`: the agent exits and the supervisor starts the
+next one, instead of spawning it itself.
+
+To look at the screen: `xwd -display :140 -root > shot.xwd`, or
+`x11vnc -display :140 -localhost` plus an SSH tunnel.
 
 ## Reliability
 
