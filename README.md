@@ -849,7 +849,11 @@ applied live.
   v1.11.1–v1.12.1 shared the live homepath with `cl_wtvEtkey`; mods then
   kicked the camera or an angle. v1.12.2 restarts such angles once with their
   own homepath; leftover `etmain/etkey-a<k>` files in the live homepath can be
-  deleted.)
+  deleted.) Do not copy the live homepath's mod folders into `angles/a<k>`:
+  before every angle start the agent removes key files there (`etkey`,
+  `nkey.dat`, names with `key`/`guid`, `.dat`) that are identical to the live
+  camera's or a lower angle's, so the game makes its own (log `angles: angle k
+  had a copy of … -- removed`).
 - If a server drops the **live camera** within 45 s of an angle joining, twice
   in a row (a mod that still refuses a second client of this PC: key, IP
   limit, ...), the angles stay off on that server for 6 hours instead of

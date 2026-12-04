@@ -27,6 +27,7 @@ package main
  */
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -1264,7 +1265,74 @@ func prepareAngleHome(k int) error {
 	if src == "" {
 		return errStr("live_homepath unknown -- the angle downloads what the server offers")
 	}
-	return linkPK3Tree(src, dst)
+	err := linkPK3Tree(src, dst)
+	others := []string{src}
+	for j := 2; j < k; j++ {
+		others = append(others, angleHomepath(j))
+	}
+	for _, f := range removeSharedKeys(dst, others) {
+		log.Printf("angles: angle %d had a copy of %s's key file %s -- removed, the game makes its own", k, f.from, f.rel)
+	}
+	return err
+}
+
+type sharedKey struct{ rel, from string }
+
+// isKeyFile: a file a game or mod keeps a player identity in (etkey, N!tmod
+// nkey.dat, guid/key files of other mods). Pure (tested).
+func isKeyFile(name string) bool {
+	n := strings.ToLower(name)
+	return strings.Contains(n, "key") || strings.Contains(n, "guid") || strings.HasSuffix(n, ".dat")
+}
+
+// removeSharedKeys deletes key files in dst (top level and one folder deep)
+// that are the same file or byte-identical to the one at the same place in
+// any of others -- a copied homepath would give the angle the live camera's
+// identity ("duplicate guid", "Duplicate NGUID"). Pure file work (tested).
+func removeSharedKeys(dst string, others []string) []sharedKey {
+	var out []sharedKey
+	var rels []string
+	top, _ := os.ReadDir(dst)
+	for _, e := range top {
+		if !e.IsDir() {
+			rels = append(rels, e.Name())
+			continue
+		}
+		sub, _ := os.ReadDir(filepath.Join(dst, e.Name()))
+		for _, f := range sub {
+			if !f.IsDir() {
+				rels = append(rels, filepath.Join(e.Name(), f.Name()))
+			}
+		}
+	}
+	for _, rel := range rels {
+		if !isKeyFile(filepath.Base(rel)) || strings.EqualFold(filepath.Ext(rel), ".pk3") {
+			continue
+		}
+		mine := filepath.Join(dst, rel)
+		mi, err := os.Stat(mine)
+		if err != nil || mi.Size() > 1<<20 {
+			continue
+		}
+		for _, o := range others {
+			theirs := filepath.Join(o, rel)
+			ti, err := os.Stat(theirs)
+			if err != nil || ti.Size() != mi.Size() {
+				continue
+			}
+			same := os.SameFile(mi, ti)
+			if !same {
+				a, e1 := os.ReadFile(mine)
+				b, e2 := os.ReadFile(theirs)
+				same = e1 == nil && e2 == nil && bytes.Equal(a, b)
+			}
+			if same && os.Remove(mine) == nil {
+				out = append(out, sharedKey{rel: rel, from: o})
+				break
+			}
+		}
+	}
+	return out
 }
 
 // defaultEtHomepath: ET:Legacy's own homepath when et_args sets none

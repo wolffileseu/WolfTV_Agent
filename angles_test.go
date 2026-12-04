@@ -247,3 +247,37 @@ func TestAngleGuard(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoveSharedKeys(t *testing.T) {
+	live, a2, a3 := t.TempDir(), t.TempDir(), t.TempDir()
+	w := func(dir, rel, data string) {
+		p := filepath.Join(dir, rel)
+		_ = os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w(live, "nitmod/nkey.dat", "LIVEKEY")
+	w(live, "etmain/etkey", "ETKEY-LIVE")
+	w(a2, "nitmod/nkey.dat", "LIVEKEY")      // copied -> removed
+	w(a2, "etmain/etkey", "ETKEY-A2")        // own -> kept
+	w(a2, "nitmod/etconfig.cfg", "same cfg") // not a key -> kept
+	w(live, "nitmod/etconfig.cfg", "same cfg")
+	w(a3, "etmain/etkey", "ETKEY-A2") // same as angle 2 -> removed
+	got := removeSharedKeys(a2, []string{live})
+	if len(got) != 1 || got[0].rel != filepath.Join("nitmod", "nkey.dat") {
+		t.Fatalf("a2: %+v", got)
+	}
+	if _, err := os.Stat(filepath.Join(a2, "etmain", "etkey")); err != nil {
+		t.Fatal("own etkey removed")
+	}
+	if _, err := os.Stat(filepath.Join(a2, "nitmod", "etconfig.cfg")); err != nil {
+		t.Fatal("cfg removed")
+	}
+	if got := removeSharedKeys(a3, []string{live, a2}); len(got) != 1 || got[0].from != a2 {
+		t.Fatalf("a3: %+v", got)
+	}
+	if !isKeyFile("nkey.dat") || !isKeyFile("etkey") || isKeyFile("etconfig.cfg") {
+		t.Fatal("isKeyFile")
+	}
+}
