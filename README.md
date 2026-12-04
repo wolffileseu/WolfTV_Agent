@@ -399,7 +399,12 @@ old one with every new connection, so probing while the predecessor is still
 attached would knock both off the pipe. On startup, an ET that accepts the
 probe but never answers (read timeout) is killed instead of adopted; an ET
 that drops the probe at once is alive and busy with another agent, so the
-probe is retried and the ET adopted — never killed.
+probe is retried and the ET adopted — never killed. If the live pipe does
+not answer at once after a restart or update, the agent tries 5 more seconds
+and then keeps looking for 2 minutes (`adopt: … answers now -- taking it
+over`) instead of leaving a running live ET unmanaged; a `/start` meanwhile
+takes precedence. Camera angles taken over at startup are left alone for 30 s
+until the live camera reports back.
 
 The same holds for **`update install`**: the updated agent adopts the running
 live ET, the stream does not drop. A **replay ET** the old agent left behind

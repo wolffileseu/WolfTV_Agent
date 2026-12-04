@@ -228,7 +228,21 @@ func waitForPredecessor(listen string, max time.Duration) {
 // contested -- killing a running broadcast on that evidence is never right.
 func adoptOrRestartLiveET() {
 	if !pipeReachable(cfg.PipeAddr) {
-		return // no ET running -> normal cold start, wait for /start
+		if os.Getenv("WTV_RESTART_REASON") == "" || cfg.PipeAddr == "" {
+			return // no ET running -> normal cold start, wait for /start
+		}
+		// after an update or restart the live ET normally still runs: give its
+		// pipe a few more tries before calling it a cold start
+		ok := false
+		for i := 0; i < 5 && !ok; i++ {
+			time.Sleep(time.Second)
+			ok = pipeReachable(cfg.PipeAddr)
+		}
+		if !ok {
+			log.Printf("adopt: no live ET answers on %s -- cold start (looking again for %s)", cfg.PipeAddr, lateAdoptFor)
+			goGuarded("late-adopt", lateAdopt)
+			return
+		}
 	}
 	res := probeHung
 	for attempt := 1; attempt <= 4; attempt++ {
@@ -313,5 +327,29 @@ func newHTTPServer(h http.Handler) *http.Server {
 		WriteTimeout:      slowHandlerTimeout + 30*time.Second,
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    64 << 10,
+	}
+}
+
+const lateAdoptFor = 2 * time.Minute
+
+// lateAdopt: after an update/restart the new agent did not reach the live ET's
+// pipe at once (seen on Windows: the live ET kept streaming, unmanaged, free
+// cam, and the angles were stopped). Keep looking for a while; adopt it as soon
+// as it answers, unless a /start already took over.
+func lateAdopt() {
+	deadline := time.Now().Add(lateAdoptFor)
+	for time.Now().Before(deadline) {
+		time.Sleep(5 * time.Second)
+		st.mu.Lock()
+		busy := st.desired || st.etCmd != nil || st.adopted
+		st.mu.Unlock()
+		if busy {
+			return
+		}
+		if pipeReachable(cfg.PipeAddr) {
+			log.Printf("adopt: live ET on %s answers now -- taking it over", cfg.PipeAddr)
+			adoptOrRestartLiveET()
+			return
+		}
 	}
 }

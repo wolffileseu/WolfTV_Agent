@@ -773,6 +773,9 @@ func angleLoop() {
 			in.mu.Lock()
 			running := in.runningLocked()
 			switch {
+			case !want && running && in.adopted && time.Since(in.startedAt) < 30*time.Second:
+				// taken over at agent start: the live camera reports "active"
+				// only once its own pipe is back -- do not kill the angle meanwhile
 			case !want:
 				if running {
 					log.Printf("angles: stopping angle %d", k)
