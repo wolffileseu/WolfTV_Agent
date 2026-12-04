@@ -91,7 +91,7 @@ func TestBuildAngleArgs(t *testing.T) {
 	old := cfg
 	defer func() { cfg = old }()
 	cfg = Config{EtArgs: []string{"+set", "name", "WolfTV", "+set", "cl_wtvPort", "8790", "+connect", "1.2.3.4:27960"}, PipeAddr: "127.0.0.1:8790"}
-	a := strings.Join(buildAngleArgs(3, "5.6.7.8:27960", "pw", image.Pt(2560, 1), true, false), " ")
+	a := strings.Join(buildAngleArgs(3, "5.6.7.8:27960", "pw", image.Pt(2560, 1), true), " ")
 	for _, want := range []string{"cl_wtvPort 8801", "cl_wtvTitle WolfTV-A3", "s_initsound 0", "cl_wtvDemo 0", "r_windowLocation 0,2560,1",
 		"cl_profile wolftv-angle3", "name WolfTV^7#3"} {
 		if !strings.Contains(a, want) {
@@ -104,17 +104,33 @@ func TestBuildAngleArgs(t *testing.T) {
 	if strings.Contains(a, "pw") || strings.Contains(a, "+connect") {
 		t.Fatalf("a password server is joined over the pipe, not the command line: %s", a)
 	}
-	if b := strings.Join(buildAngleArgs(3, "5.6.7.8:27960", "", image.Pt(0, 0), false, false), " "); !strings.HasSuffix(b, "+connect 5.6.7.8:27960") {
+	if b := strings.Join(buildAngleArgs(3, "5.6.7.8:27960", "", image.Pt(0, 0), false), " "); !strings.HasSuffix(b, "+connect 5.6.7.8:27960") {
 		t.Fatalf("no password: connect on the command line: %s", b)
 	}
 	if !strings.Contains(a, "fs_homepath ") || strings.Contains(a, "cl_wtvEtkey") {
-		t.Fatalf("old client: own homepath, no cl_wtvEtkey: %s", a)
+		t.Fatalf("own homepath, no cl_wtvEtkey: %s", a)
 	}
-	// WolfTV 1.5+: the live homepath stays, own etkey file
+	// even with the live homepath on the command line: mods (silEnT, N!tmod)
+	// keep their GUID keys there, so an angle must never share it
 	cfg.EtArgs = append(cfg.EtArgs, "+set", "fs_homepath", "/live/home")
-	a = strings.Join(buildAngleArgs(2, "5.6.7.8:27960", "", image.Pt(0, 0), false, true), " ")
-	if !strings.Contains(a, "fs_homepath /live/home") || !strings.Contains(a, "cl_wtvEtkey etkey-a2") {
-		t.Fatalf("shared homepath: %s", a)
+	a = strings.Join(buildAngleArgs(2, "5.6.7.8:27960", "", image.Pt(0, 0), false), " ")
+	if strings.Contains(a, "fs_homepath /live/home") || !strings.Contains(a, "fs_homepath "+angleHomepath(2)) {
+		t.Fatalf("angle must use its own homepath: %s", a)
+	}
+}
+
+func TestAnglePIDMarker(t *testing.T) {
+	dir := t.TempDir()
+	old := configPath
+	configPath = filepath.Join(dir, "config.json")
+	defer func() { configPath = old }()
+	if anglePIDOwnHome(2, 1234) {
+		t.Fatal("no marker: an angle of the old layout")
+	}
+	_ = os.MkdirAll(angleHomepath(2), 0o755)
+	writeAnglePID(2, 1234)
+	if !anglePIDOwnHome(2, 1234) || anglePIDOwnHome(2, 99) || anglePIDOwnHome(3, 1234) {
+		t.Fatal("marker")
 	}
 }
 

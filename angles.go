@@ -35,6 +35,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -316,18 +317,15 @@ func angleName(k int) string {
 // buildAngleArgs: angle k's ET args, derived from the live args like the
 // replay instance's (same homepath and pk3s, own profile, pipe and window, no
 // sound, no demo recording), connected to the live instance's server.
-func buildAngleArgs(k int, server, password string, at image.Point, placeWindow, sharedHome bool) []string {
+func buildAngleArgs(k int, server, password string, at image.Point, placeWindow bool) []string {
 	out := withResolution(cfg.EtArgs, cfg.Resolution)
 	out = stripArg(out, "+connect")
-	// ET:Legacy servers refuse a second client with the same etkey. WolfTV
-	// 1.5+ (cap "etkey") reads its own key file from the shared live homepath
-	// (no copies at all); older clients get an own homepath with the live
-	// pk3s linked in (prepareAngleHome).
-	if sharedHome {
-		out = setArg(out, "cl_wtvEtkey", fmt.Sprintf("etkey-a%d", k))
-	} else {
-		out = setArg(out, "fs_homepath", angleHomepath(k))
-	}
+	// Servers refuse a second client with the same identity: ET:Legacy by the
+	// etkey, mods like silEnT ("duplicate guid") and N!tmod ("Duplicate
+	// NGUID") by their own key files in the homepath's mod folder (mods may
+	// not read the etkey). So every angle runs from its own homepath with the
+	// live pk3s linked in (prepareAngleHome): own etkey, own mod keys.
+	out = setArg(out, "fs_homepath", angleHomepath(k))
 	_, port, _ := net.SplitHostPort(anglePipeAddr(k))
 	out = setArg(out, "cl_wtvPort", port)
 	out = setArg(out, "cl_wtvTitle", angleTitle(k))
@@ -711,13 +709,10 @@ func angleLoop() {
 				if k-1 < len(cells) {
 					at = cells[k-1]
 				}
-				shared := liveHasEtkeyCap()
-				if !shared {
-					if err := prepareAngleHome(k); err != nil {
-						log.Printf("angles: angle %d homepath: %v", k, err)
-					}
+				if err := prepareAngleHome(k); err != nil {
+					log.Printf("angles: angle %d homepath: %v", k, err)
 				}
-				args := buildAngleArgs(k, server, pw, at, placeWindow, shared)
+				args := buildAngleArgs(k, server, pw, at, placeWindow)
 				in.pendingConnect = ""
 				if pw != "" {
 					in.pendingConnect = connectLine(server, pw)
@@ -731,6 +726,7 @@ func angleLoop() {
 					in.startedAt = time.Now()
 				} else {
 					in.currentServer = server
+					writeAnglePID(k, in.etCmd.Process.Pid)
 				}
 			default:
 				if in.tele.State == "active" && in.pipeUp {
@@ -803,8 +799,16 @@ func resizeAngles(n int) {
 		// over (killing it would leave its etkey on the server for a while,
 		// and the new angle would be refused as a duplicate)
 		if pid := pipeOwnerPID(in.pipeAddr); pid > 0 {
-			in.adopted, in.desired, in.startedAt = true, true, time.Now()
-			log.Printf("angles: angle %d still running (pid %d) -- taken over", k, pid)
+			if anglePIDOwnHome(k, pid) {
+				in.adopted, in.desired, in.startedAt = true, true, time.Now()
+				log.Printf("angles: angle %d still running (pid %d) -- taken over", k, pid)
+			} else {
+				// started by an agent before v1.12.2 from the shared live
+				// homepath: same mod key as the live camera (silEnT/N!tmod
+				// kick one of them) -- restart it with its own homepath
+				log.Printf("angles: angle %d (pid %d) shares the live homepath -- restarting it with its own", k, pid)
+				killPipeOwner(in.pipeAddr, in.name)
+			}
 		}
 		ang.insts = append(ang.insts, in)
 		goGuarded("pipeline-"+in.name, in.pipeLoop)
@@ -1124,16 +1128,24 @@ func handleAnglesConfig(w http.ResponseWriter, r *http.Request) {
 
 /* ------------------------------ angle homepaths ----------------------------- */
 
-// liveHasEtkeyCap: the live client (same binary as the angles) can use its
-// own etkey file per instance (WolfTV 1.5+).
-func liveHasEtkeyCap() bool {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	return st.pipeCaps["etkey"]
+// writeAnglePID notes which ET runs from angle k's own homepath, so a later
+// agent only takes over angles it knows are not sharing the live homepath.
+func writeAnglePID(k, pid int) {
+	_ = os.WriteFile(filepath.Join(angleHomepath(k), ".wtv-pid"), []byte(strconv.Itoa(pid)+"\n"), 0o644)
 }
 
-// angleHomepath: angle k's own ET homepath (clients before WolfTV 1.5) next to config.json. ET:Legacy
-// servers refuse a client whose etkey (in the homepath) is already on the
+// anglePIDOwnHome: the ET with pid was started from angle k's own homepath.
+func anglePIDOwnHome(k, pid int) bool {
+	b, err := os.ReadFile(filepath.Join(angleHomepath(k), ".wtv-pid"))
+	if err != nil {
+		return false
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	return err == nil && n == pid
+}
+
+// angleHomepath: angle k's own ET homepath next to config.json. Servers refuse
+// a client whose etkey or mod key (both in the homepath) is already on the
 // server, so the angles cannot share the live homepath like the replay ET.
 func angleHomepath(k int) string {
 	dir := agentDir()
@@ -1154,9 +1166,34 @@ func prepareAngleHome(k int) error {
 	}
 	src := cfg.LiveHomepath
 	if src == "" {
+		src = defaultEtHomepath()
+	}
+	if src == "" {
 		return errStr("live_homepath unknown -- the angle downloads what the server offers")
 	}
 	return linkPK3Tree(src, dst)
+}
+
+// defaultEtHomepath: ET:Legacy's own homepath when et_args sets none
+// (Windows: Documents\ETLegacy, also under OneDrive; Linux: ~/.etlegacy);
+// "" if none of them exists.
+func defaultEtHomepath() string {
+	var cands []string
+	if runtime.GOOS == "windows" {
+		for _, base := range []string{os.Getenv("USERPROFILE"), filepath.Join(os.Getenv("USERPROFILE"), "OneDrive"), os.Getenv("OneDrive")} {
+			if base != "" {
+				cands = append(cands, filepath.Join(base, "Documents", "ETLegacy"))
+			}
+		}
+	} else if h, err := os.UserHomeDir(); err == nil {
+		cands = append(cands, filepath.Join(h, ".etlegacy"))
+	}
+	for _, c := range cands {
+		if fi, err := os.Stat(c); err == nil && fi.IsDir() {
+			return c
+		}
+	}
+	return ""
 }
 
 // linkPK3Tree mirrors src/<dir>/*.pk3 into dst/<dir>/ (one level, like ET's

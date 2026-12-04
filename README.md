@@ -741,7 +741,7 @@ All next to the binary / `config.json`, all git-ignored:
 | `twitch-auth.json` | Twitch app + token from *Connect with Twitch* / `twitch login` (0600) |
 | `clips.json` | automatic clip settings and the last 100 clips |
 | `angles.json` | camera angle settings from the panel |
-| `angles/a2` … | only with WolfTV clients before 1.5: the angle ETs' own homepaths (own etkey; the live pk3s hard-linked in) |
+| `angles/a2` … | the angle ETs' own homepaths (own etkey and mod keys; the live pk3s hard-linked in, no extra disk space); `.wtv-pid` = the ET running there |
 | `backup-before-restore-<ts>.tar.gz` | the settings files a restore replaced (0600) |
 | `crash-<ts>.log` | one per panic |
 | `hang-<ts>.log` | goroutine dump of a liveness stall |
@@ -833,17 +833,23 @@ applied live.
   the picture-in-picture one onto a second place. With a 4K screen that is 9
   places at 720p, 4 at 1080p. Windows without OBS: not supported (ffmpeg
   records one window).
-- ET:Legacy servers refuse a second client with the same **etkey**. With
-  WolfTV client **1.5+** (hello cap `etkey`) every angle runs from the live
-  homepath with its own key file (`+set cl_wtvEtkey etkey-a2` → `etmain/etkey-a2`):
-  no extra folders, no extra disk space. With older clients each angle gets
-  its own homepath (`angles/a<k>` next to `config.json`) with the live pk3s
-  hard-linked in; after updating the client that folder can be deleted.
+- Servers refuse a second client with the same identity: ET:Legacy by the
+  **etkey**, mods by their own key files in the homepath's mod folder
+  (silEnT: "duplicate guid", N!tmod: "Duplicate NGUID"; mods may not read the
+  etkey). So each angle runs from its own homepath (`angles/a<k>` next to
+  `config.json`) with every pk3 of the live homepath hard-linked in (symbolic
+  links across disks), so it needs no download. Without `live_homepath` /
+  `fs_homepath` in `et_args` the agent uses ET:Legacy's default
+  (`Documents\ETLegacy`, also under OneDrive; `~/.etlegacy`). (Agent
+  v1.11.1–v1.12.1 shared the live homepath with `cl_wtvEtkey`; mods then
+  kicked the camera or an angle. v1.12.2 restarts such angles once with their
+  own homepath; leftover `etmain/etkey-a<k>` files in the live homepath can be
+  deleted.)
 - Only angle 1 has sound and records demos. Angles never write chat or
   events. Every angle takes a player slot on the server and costs about as
   much CPU/GPU as the live ET.
 - Angles survive an agent restart like the live ET (taken over by their pipe
-  port, `angle_pipe_base`). An angle the server dropped is restarted after
+  port, `angle_pipe_base`, when `angles/a<k>/.wtv-pid` names that ET). An angle the server dropped is restarted after
   20 s.
 
 ## TV servers (ETLTV)
