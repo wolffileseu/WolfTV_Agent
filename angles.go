@@ -670,6 +670,82 @@ func setupAngles() {
 	goGuarded("angles", angleLoop)
 }
 
+/* angleGuard: a server that drops the live camera right after an angle joins
+ * (a mod refusing a second client of this PC -- duplicate GUID/NGUID, IP
+ * limit, ...) would otherwise kick the live camera every minute for hours:
+ * redeploy -> angle joins -> live kicked -> redeploy. After two such drops in a
+ * row the angles stay off on that server for angleBlockFor. */
+const (
+	angleKickWindow = 45 * time.Second
+	angleBlockFor   = 6 * time.Hour
+)
+
+type angleGuardT struct {
+	sync.Mutex
+	server      string
+	lastStart   time.Time // an angle started on server
+	strikes     int
+	blocked     map[string]time.Time // server -> until
+	liveActive  bool
+	activeSince time.Time
+}
+
+var angleGuard = angleGuardT{blocked: map[string]time.Time{}}
+
+func (g *angleGuardT) blockedLocked(server string, now time.Time) bool {
+	until, ok := g.blocked[server]
+	if ok && now.After(until) {
+		delete(g.blocked, server)
+		return false
+	}
+	return ok
+}
+
+// observe is fed the live camera's state every loop. It returns a message
+// when the server was just blocked. Pure apart from the guard (tested).
+func (g *angleGuardT) observe(server, state string, anglesOn bool, now time.Time) string {
+	g.Lock()
+	defer g.Unlock()
+	active := state == "active"
+	switch {
+	case active && !g.liveActive:
+		g.activeSince = now
+	case active && anglesOn && g.server == server && g.strikes > 0 &&
+		now.Sub(g.activeSince) > 3*time.Minute && now.Sub(g.lastStart) > 3*time.Minute:
+		g.strikes = 0 // live and angles get along on this server
+	}
+	dropped := g.liveActive && state == "disconnected"
+	g.liveActive = active
+	if !dropped || server == "" || g.server != server || g.lastStart.IsZero() ||
+		now.Sub(g.lastStart) > angleKickWindow {
+		return ""
+	}
+	g.strikes++
+	if g.strikes < 2 {
+		return ""
+	}
+	g.strikes = 0
+	g.blocked[server] = now.Add(angleBlockFor)
+	return fmt.Sprintf("the live camera was dropped right after a camera angle joined %s, twice -- "+
+		"angles stay off on that server for %v (the server or its mod refuses a second client of this PC)",
+		server, angleBlockFor)
+}
+
+func (g *angleGuardT) started(server string, now time.Time) {
+	g.Lock()
+	if g.server != server {
+		g.strikes = 0
+	}
+	g.server, g.lastStart = server, now
+	g.Unlock()
+}
+
+func angleServerBlocked(server string) bool {
+	angleGuard.Lock()
+	defer angleGuard.Unlock()
+	return angleGuard.blockedLocked(server, time.Now())
+}
+
 func angleLoop() {
 	var lastPrep time.Time
 	for {
@@ -679,9 +755,16 @@ func angleLoop() {
 		resizeAngles(n)
 
 		st.mu.Lock()
-		want := n > 1 && st.desired && st.runningLocked() && st.currentServer != "" && st.tele.State == "active"
-		server, pw := st.currentServer, st.password
+		server, pw, liveState := st.currentServer, st.password, st.tele.State
+		want := n > 1 && st.desired && st.runningLocked() && server != "" && liveState == "active"
 		st.mu.Unlock()
+		if msg := angleGuard.observe(server, liveState, n > 1, time.Now()); msg != "" {
+			log.Println("angles: " + msg)
+			alertEvent("angles-blocked", msg)
+		}
+		if want && angleServerBlocked(server) {
+			want = false
+		}
 
 		cells := angleCellsNow()
 		placeWindow := !obsOn() && screenSupported
@@ -727,6 +810,7 @@ func angleLoop() {
 				} else {
 					in.currentServer = server
 					writeAnglePID(k, in.etCmd.Process.Pid)
+					angleGuard.started(server, time.Now())
 				}
 			default:
 				if in.tele.State == "active" && in.pipeUp {
@@ -988,6 +1072,12 @@ func anglesStatus() map[string]any {
 		"angles": list, "manual_hold": manual, "obs": obsOn()}
 	if !ok {
 		out["note"] = why
+	}
+	st.mu.Lock()
+	cur := st.currentServer
+	st.mu.Unlock()
+	if cur != "" && n > 1 && angleServerBlocked(cur) {
+		out["note"] = "angles are off on " + cur + ": it dropped the live camera when an angle joined"
 	}
 	if lastErr != "" {
 		out["error"] = lastErr

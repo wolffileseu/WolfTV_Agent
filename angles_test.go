@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestScreenCells(t *testing.T) {
@@ -210,5 +211,39 @@ func TestProgramTeleFollowingName(t *testing.T) {
 	st.tele.Following, st.tele.FollowSlot = "7", &three
 	if got := programTele().Following; got != "Alice" {
 		t.Fatalf("following_slot 3 -> %q, want Alice", got)
+	}
+}
+
+func TestAngleGuard(t *testing.T) {
+	g := angleGuardT{blocked: map[string]time.Time{}}
+	t0 := time.Unix(1000, 0)
+	srv := "1.2.3.4:27960"
+	// a kick loop: active, angle joins, live dropped 10 s later -- twice
+	for round := 0; round < 2; round++ {
+		base := t0.Add(time.Duration(round) * time.Minute)
+		g.observe(srv, "active", true, base)
+		g.started(srv, base.Add(2*time.Second))
+		g.observe(srv, "active", true, base.Add(5*time.Second))
+		msg := g.observe(srv, "disconnected", true, base.Add(10*time.Second))
+		if (msg != "") != (round == 1) {
+			t.Fatalf("round %d: msg %q", round, msg)
+		}
+	}
+	if !g.blockedLocked(srv, t0.Add(time.Hour)) || g.blockedLocked("5.6.7.8:27960", t0.Add(time.Hour)) {
+		t.Fatal("block")
+	}
+	if g.blockedLocked(srv, t0.Add(angleBlockFor+time.Hour)) {
+		t.Fatal("block did not expire")
+	}
+	// a drop long after the angle joined is not the angle's fault
+	h := angleGuardT{blocked: map[string]time.Time{}}
+	for round := 0; round < 3; round++ {
+		base := t0.Add(time.Duration(round) * 10 * time.Minute)
+		h.observe(srv, "active", true, base)
+		h.started(srv, base)
+		h.observe(srv, "active", true, base.Add(time.Minute))
+		if msg := h.observe(srv, "disconnected", true, base.Add(2*time.Minute)); msg != "" {
+			t.Fatalf("late drop blocked: %q", msg)
+		}
 	}
 }

@@ -845,6 +845,12 @@ applied live.
   kicked the camera or an angle. v1.12.2 restarts such angles once with their
   own homepath; leftover `etmain/etkey-a<k>` files in the live homepath can be
   deleted.)
+- If a server drops the **live camera** within 45 s of an angle joining, twice
+  in a row (a mod that still refuses a second client of this PC: key, IP
+  limit, ...), the angles stay off on that server for 6 hours instead of
+  kicking the live camera every minute. Log line and Discord alert
+  `angles-blocked`; `GET /angles` shows it in `note`. An agent restart clears
+  it.
 - Only angle 1 has sound and records demos. Angles never write chat or
   events. Every angle takes a player slot on the server and costs about as
   much CPU/GPU as the live ET.
