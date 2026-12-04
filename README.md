@@ -36,6 +36,10 @@ One Go binary, Windows and Linux, no runtime dependencies.
   <sub>The agent's own stream (no OBS): overlay, camera angle on air, a second angle as picture in picture.
   Panel pictures: <a href="https://wolffileseu.github.io/WolfTV/#tour">installation guide</a>.</sub>
 </p>
+<p align="center">
+  <a href="https://wolffileseu.github.io/WolfTV/assets/shots/angles.webp"><img src="https://wolffileseu.github.io/WolfTV/assets/shots/angles.webp" alt="Panel: the agent's camera angles" width="49%"></a>
+  <a href="https://wolffileseu.github.io/WolfTV/assets/shots/agent.webp"><img src="https://wolffileseu.github.io/WolfTV/assets/shots/agent.webp" alt="Panel: agent version, update and health of every loop" width="49%"></a>
+</p>
 
 ## Contents
 
