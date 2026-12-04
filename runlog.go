@@ -235,8 +235,21 @@ func orUnknown(s string) string {
 
 // markExit writes why this run ends (the first reason wins). The last write
 // of this process to agent-run.json: a replacement started afterwards owns
-// the file.
+// the file. Bounded: an exit path (liveness stall, crash) must never wait on
+// a wedged disk or lock -- after 2 s the exit goes on without the record.
 func markExit(reason string) {
+	done := make(chan struct{})
+	go func() { // plain go: the crash machinery calls this
+		defer func() { _ = recover(); close(done) }()
+		markExitNow(reason)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+	}
+}
+
+func markExitNow(reason string) {
 	runState.Lock()
 	defer runState.Unlock()
 	if runState.cur.PID == 0 || runState.done {
@@ -296,24 +309,31 @@ func runHeartbeat() {
 		var ms runtime.MemStats
 		runtime.ReadMemStats(&ms)
 		g := runtime.NumGoroutine()
-		runState.Lock()
-		if runState.done {
-			runState.Unlock()
+		started, ok := runBeatWrite(ms, g)
+		if !ok {
 			return
 		}
-		runState.cur.Alive = time.Now()
-		runState.cur.HeapMB = float64(ms.HeapAlloc) / (1 << 20)
-		runState.cur.SysMB = float64(ms.Sys) / (1 << 20)
-		runState.cur.Goroutines = g
-		started := runState.cur.Started
-		writeRunLocked()
-		runState.Unlock()
 		if time.Since(lastHealth) >= runHealthEvery {
 			lastHealth = time.Now()
 			log.Printf("health: up %s, heap %.0f MB, from the OS %.0f MB, %d goroutines, %s",
 				fmtDuration(time.Since(started)), float64(ms.HeapAlloc)/(1<<20), float64(ms.Sys)/(1<<20), g, healthET())
 		}
 	}
+}
+
+// runBeatWrite records a sign of life; false once an exit reason is written.
+func runBeatWrite(ms runtime.MemStats, g int) (time.Time, bool) {
+	runState.Lock()
+	defer runState.Unlock()
+	if runState.done {
+		return time.Time{}, false
+	}
+	runState.cur.Alive = time.Now()
+	runState.cur.HeapMB = float64(ms.HeapAlloc) / (1 << 20)
+	runState.cur.SysMB = float64(ms.Sys) / (1 << 20)
+	runState.cur.Goroutines = g
+	writeRunLocked()
+	return runState.cur.Started, true
 }
 
 // healthET: one line on the live ET for the health log (never waits long).
