@@ -443,6 +443,8 @@ func sayLoop() {
 		st.mu.Unlock()
 		if !ok {
 			log.Printf("chat: dropped %s message (pipeline down)", r.source)
+		} else {
+			log.Printf("chat: %s -> game: %s", r.source, line) // what went in, to compare with the echo below
 		}
 		time.Sleep(time.Duration(ccfg.get().SayIntervalMs) * time.Millisecond)
 	}
@@ -453,6 +455,9 @@ func sayLoop() {
 // onGameChat handles {"ev":"chat"} from the live instance. Caller holds st.mu.
 func onGameChatLocked(raw, name string, team, self bool, server string) {
 	if self { // our own say echoed back: already in the ring as web/twitch
+		// logged: what the server made of it (a second echo or changed text
+		// shows a server-side relay or filter)
+		log.Printf("chat: game echoed our say (team %v): %q", team, raw)
 		return
 	}
 	n, text := splitChatLine(raw, name)

@@ -1281,6 +1281,12 @@ page), which writes **`chat.json`** next to `config.json` through
 | game → Twitch | `et_to_twitch`: public game chat is posted as `🎮 name: text`; server messages (spree records, banners, `console:`) as `📢 [Server] text` -- off with `et_server_to_twitch: false` |
 | Twitch → panel | every Twitch chat line is in the ring too, so the panel shows one merged chat |
 
+The agent log shows both ends of every message it says into the game:
+`chat: twitch -> game: say "..."` (what was sent) and `chat: game echoed our
+say (team false): "..."` (what the server sent back). A changed text or a
+second echo there comes from the game server (a chat relay or filter of the
+mod), not from WolfTV.
+
 | `chat.json` key | default | |
 |---|---|---|
 | `enabled` | `false` | master switch for anything said into the game |
