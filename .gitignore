@@ -35,4 +35,7 @@ backup-before-restore-*.tar.gz
 .vscode/
 
 # Claude
-.claude/pipe-token
+.claude/
+
+# the agent's pipe secret (when the agent runs from this folder)
+pipe-token

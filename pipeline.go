@@ -209,6 +209,7 @@ func (in *instance) pipeLoop() {
 		return
 	}
 	hbName := "pipeline-" + in.name
+	refused := 0
 	for {
 		select {
 		case <-in.stopPipe: // nil channel in production: never ready
@@ -243,6 +244,22 @@ func (in *instance) pipeLoop() {
 		pc.send(pipeHello())
 		why := in.readPipe(pc, hbName)
 		pc.close()
+		// a WolfTV 1.6 client closes a connection with a wrong pipe token at
+		// once, without a word: an ET started with another token (pipe-token
+		// lost or replaced) can never be driven -- restart it with ours
+		if why == pipeRefused {
+			refused++
+		} else {
+			refused = 0
+		}
+		if refused >= 3 {
+			refused = 0
+			log.Printf("pipeline[%s]: the client refuses the agent's pipe token -- restarting that ET", in.name)
+			in.mu.Lock()
+			in.pipeUp = false
+			in.mu.Unlock()
+			in.killHung()
+		}
 
 		in.mu.Lock()
 		if in.pipe == pc {
@@ -256,6 +273,9 @@ func (in *instance) pipeLoop() {
 	}
 }
 
+// pipeRefused: the client closed the connection before sending anything.
+const pipeRefused = "closed without a word"
+
 // readPipe reads lines until the connection fails, returning why. It never
 // blocks longer than pipeReadTick, so the heartbeat keeps beating and a client
 // silent for the tele timeout is declared hung right here -- not up to a
@@ -264,6 +284,7 @@ func (in *instance) readPipe(pc *pipeConn, hbName string) string {
 	r := bufio.NewReaderSize(pc.conn, 64*1024)
 	var line []byte
 	lastRx := time.Now()
+	got := false
 	for {
 		hb.beat(hbName)
 		silence := pipeSilenceLimit()
@@ -276,6 +297,7 @@ func (in *instance) readPipe(pc *pipeConn, hbName string) string {
 		if len(frag) > 0 {
 			line = append(line, frag...)
 			lastRx = time.Now()
+			got = true
 		}
 		switch {
 		case err == nil:
@@ -296,6 +318,9 @@ func (in *instance) readPipe(pc *pipeConn, hbName string) string {
 		default:
 			if pc.isClosed() {
 				return "closed after a failed write"
+			}
+			if !got {
+				return pipeRefused // closed before saying anything: the client refused our hello
 			}
 			return err.Error()
 		}

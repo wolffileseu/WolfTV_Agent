@@ -31,11 +31,17 @@ func pipeTokenFile() string { return filepath.Join(agentDir(), "pipe-token") }
 // "" if it can be neither read nor written (the pipe then works without one).
 func pipeToken() string {
 	pipeTok.once.Do(func() {
-		if b, err := os.ReadFile(pipeTokenFile()); err == nil {
+		b, err := os.ReadFile(pipeTokenFile())
+		if err == nil {
 			if t := strings.TrimSpace(string(b)); validPipeToken(t) {
 				pipeTok.val = t
 				return
 			}
+		} else if !os.IsNotExist(err) {
+			// there but unreadable (rights): never replace it -- the running
+			// ETs expect that one; run without a token until it is fixed
+			log.Printf("pipe token: cannot read %s: %v -- the ET pipes run without a token", pipeTokenFile(), err)
+			return
 		}
 		buf := make([]byte, 24)
 		if _, err := rand.Read(buf); err != nil {

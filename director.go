@@ -25,15 +25,19 @@ var spawnMu sync.Mutex
 func (in *instance) spawn(args []string) error {
 	in.mu.Unlock()
 	spawnMu.Lock()
-	released := false
+	released, relocked := false, false
 	defer func() {
 		if !released { // a panic in the sweep or the command setup
 			spawnMu.Unlock()
+			if !relocked {
+				in.mu.Lock() // the caller unlocks it (often deferred)
+			}
 		}
 	}()
 	ensureSingleET(in)
 	sndEnv, sndArgs := etSoundEnv(in == st) // ffmpeg mode: live ET into our sound card
 	in.mu.Lock()
+	relocked = true
 	cmd := etCommand(append(append([]string(nil), args...), sndArgs...)) // through vglrun when ET renders on the GPU
 	cmd.Dir = filepath.Dir(cfg.EtPath)
 	if len(sndEnv) > 0 {

@@ -922,7 +922,7 @@ func angleLoop() {
 		ang.Lock()
 		dirty := ang.sceneDirty
 		ang.Unlock()
-		if dirty && obsOn() && !replay.onAir() {
+		if dirty && want && obsOn() && !replay.onAir() {
 			if err := setScene(angleScene(prog)); err == nil {
 				ang.Lock()
 				ang.sceneDirty = false
