@@ -722,6 +722,13 @@ Since v1.13.0 every run is recorded, however it ends:
 
 Send `crash-fatal.log` and the agent log when the agent stopped on its own.
 
+The OBS library [goobs](https://github.com/andreykaipov/goobs) is built from
+a patched copy in `third_party/goobs` (see `WOLFTV-PATCH.md` there): the
+original v1.9.0 (and the latest v1.11.1) panics with `send on closed channel`
+in its own reader goroutine when OBS sends a message just as a connection is
+closed -- no recover can catch that, and it ended the agent after hours of
+picture-in-picture syncs (found with `crash-fatal.log`, fixed in v1.13.2).
+
 ### Autostart (Windows Task Scheduler)
 
 The machine auto-logs in, the Task Scheduler starts the agent in the

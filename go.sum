@@ -1,5 +1,3 @@
-github.com/andreykaipov/goobs v1.9.0 h1:UdW/vKq/i/MecARruHMDIGxLmZvMlF1THuCpvYE3+A4=
-github.com/andreykaipov/goobs v1.9.0/go.mod h1:bvf1OtZfuiUUMNcBFVH46RPnuom5zwTr4f/9bNV76xM=
 github.com/buger/jsonparser v1.2.0 h1:4EFcvK1kD4jyj6YqNK6skK6w+y7FHHBR+XBCtxwu/6g=
 github.com/buger/jsonparser v1.2.0/go.mod h1:6RYKKt7H4d4+iWqouImQ9R2FZql3VbhNgx27UK13J/0=
 github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=

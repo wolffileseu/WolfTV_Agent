@@ -24,3 +24,5 @@ require (
 	github.com/yusufpapurcu/wmi v1.2.4 // indirect
 	golang.org/x/sys v0.20.0 // indirect
 )
+
+replace github.com/andreykaipov/goobs => ./third_party/goobs
