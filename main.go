@@ -84,6 +84,8 @@ type instance struct {
 	audioLastLoud time.Time
 	winDefaultOut string
 	freeSince     time.Time
+	angleFails    int    // camera angle: drops right after joining in a row (back-off)
+	angleServer   string // the server angleFails counts for
 	manualUntil   time.Time
 	lastAudioFix  time.Time
 	pending       map[int]chan []pipePlayer
@@ -289,7 +291,7 @@ func handleExec(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 503, map[string]string{"error": "pipeline not connected"})
 		return
 	}
-	log.Println("exec:", req.Line)
+	log.Println("exec:", maskSecrets(req.Line))
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 

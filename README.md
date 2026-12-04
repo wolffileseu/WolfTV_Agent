@@ -404,7 +404,11 @@ not answer at once after a restart or update, the agent tries 5 more seconds
 and then keeps looking for 2 minutes (`adopt: … answers now -- taking it
 over`) instead of leaving a running live ET unmanaged; a `/start` meanwhile
 takes precedence. Camera angles taken over at startup are left alone for 30 s
-until the live camera reports back.
+until the live camera reports back. The late look never acts while a
+`/start` or `/switch` is deploying.
+
+Console lines sent through `/exec` are logged with passwords masked
+(`password`, `rcon_password`, `g_password`, … → `****`).
 
 The same holds for **`update install`**: the updated agent adopts the running
 live ET, the stream does not drop. A **replay ET** the old agent left behind
@@ -854,6 +858,11 @@ applied live.
   `nkey.dat`, names with `key`/`guid`, `.dat`) that are identical to the live
   camera's or a lower angle's, so the game makes its own (log `angles: angle k
   had a copy of … -- removed`).
+- An angle the server drops right after joining (within about a minute) is
+  started again after 15 s, 30 s, 1 min … at most every 10 min, not every
+  25 s; the count starts over on another server.
+- Lowering the number of angles while a removed one is on air (or shown
+  small) cuts back to angle 1 first — the OBS scene too.
 - If a server drops the **live camera** within 45 s of an angle joining, twice
   in a row (a mod that still refuses a second client of this PC: key, IP
   limit, ...), the angles stay off on that server for 6 hours instead of

@@ -441,7 +441,10 @@ func angleSetProgram(k int, why string) error {
 	log.Printf("angles: cut %d -> %d (%s)", prev, k, why)
 	if obsOn() {
 		if replay.onAir() {
-			return nil // the replay cuts back to "live" = this angle's scene
+			// the replay cuts back to "live" = this angle's scene: give that
+			// scene its picture in picture now, it is not on air yet
+			obsPipKick()
+			return nil
 		}
 		// the new scene gets its picture in picture before it goes on air
 		if err := obsPipSync(); err != nil {
@@ -538,6 +541,10 @@ func cameraFollowLocked(slot int, why string) {
 		return
 	}
 	in := angleInst(free)
+	if in == nil { // removed a moment ago (count changed in the panel)
+		programExecLocked(fmt.Sprintf("follow %d", slot))
+		return
+	}
 	if free == 1 {
 		st.pipeExecLocked(fmt.Sprintf("follow %d", slot))
 	} else {
@@ -741,6 +748,19 @@ func (g *angleGuardT) started(server string, now time.Time) {
 	g.Unlock()
 }
 
+// angleBackoff: the wait before an angle starts again after n drops right
+// after joining (15 s, 30 s, 1 min, ... at most 10 min). Pure (tested).
+func angleBackoff(n int) time.Duration {
+	d := 15 * time.Second
+	for i := 0; i < n && d < 10*time.Minute; i++ {
+		d *= 2
+	}
+	if d > 10*time.Minute {
+		d = 10 * time.Minute
+	}
+	return d
+}
+
 func angleServerBlocked(server string) bool {
 	angleGuard.Lock()
 	defer angleGuard.Unlock()
@@ -789,15 +809,25 @@ func angleLoop() {
 				log.Printf("angles: angle %d -> new server %s", k, server)
 				in.kill()
 			case !running:
-				if time.Since(in.startedAt) < 15*time.Second {
-					break // back off a crashing angle
+				if in.angleServer != server {
+					in.angleFails, in.angleServer = 0, server
+				}
+				if time.Since(in.startedAt) < angleBackoff(in.angleFails) {
+					break // back off a crashing or refused angle
 				}
 				at := image.Point{}
 				if k-1 < len(cells) {
 					at = cells[k-1]
 				}
+				// file work (links, key check) without the angle's lock: the
+				// director reads every angle under st.mu and must not wait on a disk
+				in.mu.Unlock()
 				if err := prepareAngleHome(k); err != nil {
 					log.Printf("angles: angle %d homepath: %v", k, err)
+				}
+				in.mu.Lock()
+				if in.runningLocked() {
+					break
 				}
 				args := buildAngleArgs(k, server, pw, at, placeWindow)
 				in.pendingConnect = ""
@@ -837,9 +867,15 @@ func angleLoop() {
 						if in.freeSince.IsZero() {
 							in.freeSince = time.Now()
 						} else if time.Since(in.freeSince) > 20*time.Second {
-							log.Printf("angles: angle %d is not on the server -- restarting it", k)
+							if time.Since(in.startedAt) < angleKickWindow+20*time.Second {
+								in.angleFails++ // dropped right after joining: the server refuses it
+							} else {
+								in.angleFails = 0
+							}
+							log.Printf("angles: angle %d is not on the server -- restarting it (next try in %v)", k, angleBackoff(in.angleFails).Round(time.Second))
 							in.freeSince = time.Time{}
 							in.kill()
+							in.startedAt = time.Now() // the back-off counts from here
 						}
 						break
 					}
@@ -906,13 +942,21 @@ func resizeAngles(n int) {
 		ang.insts = ang.insts[:len(ang.insts)-1]
 		drop = append(drop, last)
 	}
-	if ang.program > n {
-		ang.program = 1
-	}
-	if ang.pip > n {
-		ang.pip = 0
-	}
+	// an angle on air or shown small that is being removed: cut away from it
+	// the normal way (OBS scene, picture in picture), before its ET goes
+	cutAway := ang.program > n
+	pipAway := ang.pip > n
 	ang.Unlock()
+	if cutAway {
+		if err := angleSetProgram(1, "angle removed"); err != nil {
+			ang.Lock()
+			ang.program = 1
+			ang.Unlock()
+		}
+	}
+	if pipAway {
+		angleSetPip(0, "angle removed")
+	}
 	for _, in := range drop {
 		in.mu.Lock()
 		if in.runningLocked() {

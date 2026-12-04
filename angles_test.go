@@ -281,3 +281,12 @@ func TestRemoveSharedKeys(t *testing.T) {
 		t.Fatal("isKeyFile")
 	}
 }
+
+func TestAngleBackoff(t *testing.T) {
+	want := []time.Duration{15 * time.Second, 30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 10 * time.Minute, 10 * time.Minute}
+	for n, w := range want {
+		if got := angleBackoff(n); got != w {
+			t.Errorf("angleBackoff(%d) = %v, want %v", n, got, w)
+		}
+	}
+}

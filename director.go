@@ -17,8 +17,14 @@ var rng = rand.New(rand.NewSource(time.Now().UnixNano()))
 // spawn starts an ET process with the given args and tracks its lifecycle in
 // the instance. Shared by the live and replay instances. Caller must hold in.mu;
 // it is released while leftovers and strays are cleared (ensureSingleET).
+// spawnMu: one ET start at a time across live, replay and angles. The stray
+// sweep (ensureSingleET) lists every ET process; an ET another goroutine
+// starts between its "keep" list and that listing would be killed as a stray.
+var spawnMu sync.Mutex
+
 func (in *instance) spawn(args []string) error {
 	in.mu.Unlock()
+	spawnMu.Lock()
 	ensureSingleET(in)
 	sndEnv, sndArgs := etSoundEnv(in == st) // ffmpeg mode: live ET into our sound card
 	in.mu.Lock()
@@ -27,7 +33,9 @@ func (in *instance) spawn(args []string) error {
 	if len(sndEnv) > 0 {
 		cmd.Env = append(os.Environ(), sndEnv...)
 	}
-	if err := cmd.Start(); err != nil {
+	err := cmd.Start()
+	spawnMu.Unlock()
+	if err != nil {
 		return err
 	}
 	in.etCmd = cmd
@@ -311,7 +319,15 @@ func resetDirectorLocked() {
 }
 
 func scheduleNextLocked() {
-	d := cfg.DirMinSec + rng.Intn(cfg.DirMaxSec-cfg.DirMinSec+1)
+	// read once: /reload may change them meanwhile (min > max must not panic)
+	lo, hi := cfg.DirMinSec, cfg.DirMaxSec
+	if lo < 1 {
+		lo = 1
+	}
+	if hi < lo {
+		hi = lo
+	}
+	d := lo + rng.Intn(hi-lo+1)
 	st.nextSwitch = time.Now().Add(time.Duration(d) * time.Second)
 }
 

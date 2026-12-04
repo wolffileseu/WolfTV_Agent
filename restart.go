@@ -121,6 +121,10 @@ func adoptLiveET() {
 		return // no ET running -> normal cold start, wait for /start
 	}
 	st.mu.Lock()
+	if st.etCmd != nil || st.adopted {
+		st.mu.Unlock()
+		return // a deploy spawned or adopted the live ET meanwhile
+	}
 	st.desired = true
 	st.adopted = true
 	st.restartDeadline = time.Now().Add(adoptGraceSec * time.Second)
@@ -340,16 +344,24 @@ func lateAdopt() {
 	deadline := time.Now().Add(lateAdoptFor)
 	for time.Now().Before(deadline) {
 		time.Sleep(5 * time.Second)
+		// hold deployMu: a /start or /switch arriving meanwhile must not have
+		// its fresh ET adopted with old state, or killed as "hung" while loading
+		if !deployMu.TryLock() {
+			continue // a deploy runs: it decides about the live ET
+		}
 		st.mu.Lock()
 		busy := st.desired || st.etCmd != nil || st.adopted
 		st.mu.Unlock()
 		if busy {
+			deployMu.Unlock()
 			return
 		}
 		if pipeReachable(cfg.PipeAddr) {
 			log.Printf("adopt: live ET on %s answers now -- taking it over", cfg.PipeAddr)
 			adoptOrRestartLiveET()
+			deployMu.Unlock()
 			return
 		}
+		deployMu.Unlock()
 	}
 }
