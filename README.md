@@ -407,6 +407,13 @@ takes precedence. Camera angles taken over at startup are left alone for 30 s
 until the live camera reports back. The late look never acts while a
 `/start` or `/switch` is deploying.
 
+**Pipe token** (WolfTV client 1.6+): the agent keeps a random token in
+`pipe-token` (0600) next to `config.json` and gives it to every ET it starts
+in the environment (`WOLFTV_PIPE_TOKEN` — not on the command line, which any
+local user can read); it sends it in its hello. Then no other local program
+can take a camera over or send it console commands. Older clients ignore it.
+Not part of the backup: each machine has its own.
+
 Console lines sent through `/exec` are logged with passwords masked
 (`password`, `rcon_password`, `g_password`, … → `****`).
 
@@ -750,6 +757,7 @@ All next to the binary / `config.json`, all git-ignored:
 | `twitch-auth.json` | Twitch app + token from *Connect with Twitch* / `twitch login` (0600) |
 | `clips.json` | automatic clip settings and the last 100 clips |
 | `angles.json` | camera angle settings from the panel |
+| `pipe-token` | the secret the ETs' control pipes expect (created once, 0600) |
 | `angles/a2` … | the angle ETs' own homepaths (own etkey and mod keys; the live pk3s hard-linked in, no extra disk space); `.wtv-pid` = the ET running there |
 | `backup-before-restore-<ts>.tar.gz` | the settings files a restore replaced (0600) |
 | `crash-<ts>.log` | one per panic |

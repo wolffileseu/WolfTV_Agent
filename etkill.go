@@ -106,7 +106,7 @@ func retireOrphanReplayET() {
 	if c, err := net.DialTimeout("tcp", addr, 2*time.Second); err == nil {
 		_ = c.SetDeadline(time.Now().Add(3 * time.Second))
 		w := bufio.NewWriter(c)
-		for _, m := range []pipeMsg{{Cmd: "hello", Proto: 1}, {Cmd: "exec", Line: "quit"}} {
+		for _, m := range []pipeMsg{pipeHello(), {Cmd: "exec", Line: "quit"}} {
 			b, _ := json.Marshal(m)
 			_, _ = w.Write(append(b, '\n'))
 		}

@@ -36,6 +36,7 @@ type pipeMsg struct {
 	Ev      string       `json:"ev,omitempty"`
 	Cmd     string       `json:"cmd,omitempty"`
 	Line    string       `json:"line,omitempty"`
+	Token   string       `json:"token,omitempty"`
 	Proto   int          `json:"proto,omitempty"`
 	Id      int          `json:"id,omitempty"`
 	Version string       `json:"version,omitempty"`
@@ -239,7 +240,7 @@ func (in *instance) pipeLoop() {
 		in.lastEvent = time.Now()
 		in.mu.Unlock()
 
-		pc.send(pipeMsg{Cmd: "hello", Proto: 1})
+		pc.send(pipeHello())
 		why := in.readPipe(pc, hbName)
 		pc.close()
 

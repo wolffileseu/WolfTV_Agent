@@ -172,7 +172,7 @@ func probePipe(addr string, timeout time.Duration) pipeProbe {
 		return probeDown
 	}
 	defer c.Close()
-	b, _ := json.Marshal(pipeMsg{Cmd: "hello", Proto: 1})
+	b, _ := json.Marshal(pipeHello())
 	_ = c.SetWriteDeadline(time.Now().Add(2 * time.Second))
 	if _, err := c.Write(append(b, '\n')); err != nil {
 		return probeClosed

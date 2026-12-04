@@ -37,7 +37,10 @@ func (in *instance) spawn(args []string) error {
 	cmd := etCommand(append(append([]string(nil), args...), sndArgs...)) // through vglrun when ET renders on the GPU
 	cmd.Dir = filepath.Dir(cfg.EtPath)
 	if len(sndEnv) > 0 {
-		cmd.Env = append(os.Environ(), sndEnv...)
+		if cmd.Env == nil {
+			cmd.Env = os.Environ()
+		}
+		cmd.Env = append(cmd.Env, sndEnv...)
 	}
 	err := cmd.Start()
 	spawnMu.Unlock()

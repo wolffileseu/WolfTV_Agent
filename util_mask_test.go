@@ -18,3 +18,9 @@ func TestMaskSecrets(t *testing.T) {
 		}
 	}
 }
+
+func TestValidPipeToken(t *testing.T) {
+	if !validPipeToken("0123456789abcdef0123456789abcdef") || validPipeToken("short") || validPipeToken("0123456789ABCDEF0123456789abcdef") {
+		t.Fatal("validPipeToken")
+	}
+}

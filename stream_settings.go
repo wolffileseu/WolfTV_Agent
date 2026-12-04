@@ -216,10 +216,16 @@ func gpuRenderPrefix() (prefix []string, why string) {
 // etCommand builds the ET exec.Cmd, through vglrun when GPU rendering is on.
 // vglrun execs ET, so the PID is ET's own.
 func etCommand(args []string) *exec.Cmd {
+	var c *exec.Cmd
 	if p, _ := gpuRenderPrefix(); len(p) > 0 {
-		return exec.Command(p[0], append(append(p[1:], cfg.EtPath), args...)...)
+		c = exec.Command(p[0], append(append(p[1:], cfg.EtPath), args...)...)
+	} else {
+		c = exec.Command(cfg.EtPath, args...)
 	}
-	return exec.Command(cfg.EtPath, args...)
+	if t := pipeToken(); t != "" {
+		c.Env = append(os.Environ(), "WOLFTV_PIPE_TOKEN="+t) // client 1.6+: only the agent may drive it
+	}
+	return c
 }
 
 // xvfbScreen returns the screen size of the Xvfb serving $DISPLAY (from its

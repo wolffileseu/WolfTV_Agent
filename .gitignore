@@ -35,4 +35,4 @@ backup-before-restore-*.tar.gz
 .vscode/
 
 # Claude
-.claude/
+.claude/pipe-token
