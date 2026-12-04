@@ -59,7 +59,7 @@ func consoleInputLoop(in io.Reader) {
 		if line == "" {
 			continue
 		}
-		log.Printf("console: > %s", line)
+		log.Printf("console: > %s", maskSecrets(line))
 		goGuarded("console-cmd", func() { runConsoleCommand(line, consoleOut) })
 	}
 }

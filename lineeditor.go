@@ -278,7 +278,7 @@ func rawInputLoop(rc interface{ NextRune() (rune, error) }, e *lineEditor) {
 			return
 		}
 		if line, done := e.feed(r); done {
-			log.Printf("console: > %s", line)
+			log.Printf("console: > %s", maskSecrets(line))
 			goGuarded("console-cmd", func() { runConsoleCommand(line, consoleOut) })
 		}
 	}

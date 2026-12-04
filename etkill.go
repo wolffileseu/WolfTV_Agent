@@ -168,6 +168,9 @@ func ensureSingleET(in *instance) {
 			keep[pid] = true
 		}
 	}
+	if lateAdopting.Load() {
+		return // the live ET may be running without an answering pipe yet: not a stray
+	}
 	for _, pid := range pidsByName(cfg.EtExeName) {
 		if !keep[pid] {
 			killPID(pid, in.name, "stray ET (not one of the agent's instances)")

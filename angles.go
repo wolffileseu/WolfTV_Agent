@@ -92,6 +92,7 @@ var ang struct {
 	cutBusy     bool
 	pos         map[int]image.Point // where each angle window sits (agent's own stream)
 	lastErr     string
+	sceneDirty  bool           // the last cut's OBS scene switch failed: retried by the angle loop
 	cutTo       int            // angle a pending cut waits for (prepAngles leaves it alone)
 	names       map[int]string // slot -> player name (from the last player query)
 }
@@ -453,10 +454,14 @@ func angleSetProgram(k int, why string) error {
 		if err := setScene(angleScene(k)); err != nil {
 			ang.Lock()
 			ang.lastErr = "OBS scene " + angleScene(k) + ": " + err.Error()
+			ang.sceneDirty = true
 			ang.Unlock()
 			log.Println("angles:", err)
 			return err
 		}
+		ang.Lock()
+		ang.sceneDirty = false
+		ang.Unlock()
 	}
 	kickScreen()
 	// the director's idea of what is on air follows the cut
@@ -711,7 +716,7 @@ func (g *angleGuardT) blockedLocked(server string, now time.Time) bool {
 
 // observe is fed the live camera's state every loop. It returns a message
 // when the server was just blocked. Pure apart from the guard (tested).
-func (g *angleGuardT) observe(server, state string, anglesOn bool, now time.Time) string {
+func (g *angleGuardT) observe(server, state string, anglesOn, angleUp bool, now time.Time) string {
 	g.Lock()
 	defer g.Unlock()
 	active := state == "active"
@@ -724,7 +729,9 @@ func (g *angleGuardT) observe(server, state string, anglesOn bool, now time.Time
 	}
 	dropped := g.liveActive && state == "disconnected"
 	g.liveActive = active
-	if !dropped || server == "" || g.server != server || g.lastStart.IsZero() ||
+	// a server restart drops every camera; a server refusing the second
+	// camera drops the live one while the angle stays
+	if !dropped || !angleUp || server == "" || g.server != server || g.lastStart.IsZero() ||
 		now.Sub(g.lastStart) > angleKickWindow {
 		return ""
 	}
@@ -779,7 +786,15 @@ func angleLoop() {
 		server, pw, liveState := st.currentServer, st.password, st.tele.State
 		want := n > 1 && st.desired && st.runningLocked() && server != "" && liveState == "active"
 		st.mu.Unlock()
-		if msg := angleGuard.observe(server, liveState, n > 1, time.Now()); msg != "" {
+		angleUp := false
+		for _, a := range angleInstances() {
+			a.mu.Lock()
+			if a.pipeUp && a.tele.State == "active" {
+				angleUp = true
+			}
+			a.mu.Unlock()
+		}
+		if msg := angleGuard.observe(server, liveState, n > 1, angleUp, time.Now()); msg != "" {
 			log.Println("angles: " + msg)
 			alertEvent("angles-blocked", msg)
 		}
@@ -794,7 +809,7 @@ func angleLoop() {
 			in.mu.Lock()
 			running := in.runningLocked()
 			switch {
-			case !want && running && in.adopted && time.Since(in.startedAt) < 30*time.Second:
+			case !want && running && in.adopted && (time.Since(in.startedAt) < 30*time.Second || lateAdopting.Load()):
 				// taken over at agent start: the live camera reports "active"
 				// only once its own pipe is back -- do not kill the angle meanwhile
 			case !want:
@@ -903,6 +918,17 @@ func angleLoop() {
 		}
 		if pip > 0 && !ready(pip) {
 			angleSetPip(0, fmt.Sprintf("angle %d is not on the server", pip))
+		}
+		ang.Lock()
+		dirty := ang.sceneDirty
+		ang.Unlock()
+		if dirty && obsOn() && !replay.onAir() {
+			if err := setScene(angleScene(prog)); err == nil {
+				ang.Lock()
+				ang.sceneDirty = false
+				ang.Unlock()
+				log.Printf("angles: OBS scene %s set (retry)", angleScene(prog))
+			}
 		}
 		if n > 1 && c.Auto && time.Since(lastPrep) >= 3*time.Second {
 			lastPrep = time.Now()
@@ -1322,10 +1348,22 @@ func prepareAngleHome(k int) error {
 
 type sharedKey struct{ rel, from string }
 
+func sameDir(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	ai, e1 := os.Stat(a)
+	bi, e2 := os.Stat(b)
+	return e1 == nil && e2 == nil && os.SameFile(ai, bi)
+}
+
 // isKeyFile: a file a game or mod keeps a player identity in (etkey, N!tmod
 // nkey.dat, guid/key files of other mods). Pure (tested).
 func isKeyFile(name string) bool {
 	n := strings.ToLower(name)
+	if n == "hunkusage.dat" || n == "servercache.dat" {
+		return false // the game's own caches, the same on every install
+	}
 	return strings.Contains(n, "key") || strings.Contains(n, "guid") || strings.HasSuffix(n, ".dat")
 }
 
@@ -1335,6 +1373,11 @@ func isKeyFile(name string) bool {
 // identity ("duplicate guid", "Duplicate NGUID"). Pure file work (tested).
 func removeSharedKeys(dst string, others []string) []sharedKey {
 	var out []sharedKey
+	for _, o := range others {
+		if sameDir(o, dst) {
+			return nil // misconfigured: the angle's folder is the live one -- touch nothing
+		}
+	}
 	var rels []string
 	top, _ := os.ReadDir(dst)
 	for _, e := range top {

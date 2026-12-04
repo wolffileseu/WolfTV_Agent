@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -244,6 +245,7 @@ func adoptOrRestartLiveET() {
 		}
 		if !ok {
 			log.Printf("adopt: no live ET answers on %s -- cold start (looking again for %s)", cfg.PipeAddr, lateAdoptFor)
+			lateAdopting.Store(true) // before the angle loop's first look
 			goGuarded("late-adopt", lateAdopt)
 			return
 		}
@@ -336,14 +338,24 @@ func newHTTPServer(h http.Handler) *http.Server {
 
 const lateAdoptFor = 2 * time.Minute
 
+// lateAdopting: the late look for the live ET runs (its ET may run without an
+// answering pipe yet -- the stray sweep and the angle loop leave it alone).
+// lateAdoptCancel: /stop ended it.
+var lateAdopting, lateAdoptCancel atomic.Bool
+
 // lateAdopt: after an update/restart the new agent did not reach the live ET's
 // pipe at once (seen on Windows: the live ET kept streaming, unmanaged, free
 // cam, and the angles were stopped). Keep looking for a while; adopt it as soon
-// as it answers, unless a /start already took over.
+// as it answers, unless a /start already took over or /stop ended it.
 func lateAdopt() {
+	lateAdopting.Store(true)
+	defer lateAdopting.Store(false)
 	deadline := time.Now().Add(lateAdoptFor)
 	for time.Now().Before(deadline) {
 		time.Sleep(5 * time.Second)
+		if lateAdoptCancel.Load() {
+			return
+		}
 		// hold deployMu: a /start or /switch arriving meanwhile must not have
 		// its fresh ET adopted with old state, or killed as "hung" while loading
 		if !deployMu.TryLock() {
@@ -352,16 +364,19 @@ func lateAdopt() {
 		st.mu.Lock()
 		busy := st.desired || st.etCmd != nil || st.adopted
 		st.mu.Unlock()
-		if busy {
+		if busy || lateAdoptCancel.Load() {
 			deployMu.Unlock()
 			return
 		}
-		if pipeReachable(cfg.PipeAddr) {
+		// one probe; a live ET that answers is taken over, anything else is
+		// left alone (never killed from here)
+		if res := probePipe(cfg.PipeAddr, 5*time.Second); res == probeAlive || res == probeClosed {
 			log.Printf("adopt: live ET on %s answers now -- taking it over", cfg.PipeAddr)
-			adoptOrRestartLiveET()
+			adoptLiveET()
 			deployMu.Unlock()
 			return
 		}
 		deployMu.Unlock()
 	}
+	log.Printf("adopt: no live ET answered on %s within %s -- waiting for a panel /start", cfg.PipeAddr, lateAdoptFor)
 }

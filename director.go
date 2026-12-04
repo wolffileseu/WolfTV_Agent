@@ -25,6 +25,12 @@ var spawnMu sync.Mutex
 func (in *instance) spawn(args []string) error {
 	in.mu.Unlock()
 	spawnMu.Lock()
+	released := false
+	defer func() {
+		if !released { // a panic in the sweep or the command setup
+			spawnMu.Unlock()
+		}
+	}()
 	ensureSingleET(in)
 	sndEnv, sndArgs := etSoundEnv(in == st) // ffmpeg mode: live ET into our sound card
 	in.mu.Lock()
@@ -35,6 +41,7 @@ func (in *instance) spawn(args []string) error {
 	}
 	err := cmd.Start()
 	spawnMu.Unlock()
+	released = true
 	if err != nil {
 		return err
 	}
@@ -355,7 +362,7 @@ func directorLoop() {
 				st.pipeExecLocked("team s")
 				for _, line := range cfg.PostConnectExec {
 					st.pipeExecLocked(line)
-					log.Println("director: post-connect exec:", line)
+					log.Println("director: post-connect exec:", maskSecrets(line))
 				}
 				st.specSent = true
 				st.nextSwitch = time.Now().Add(3 * time.Second)

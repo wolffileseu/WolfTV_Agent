@@ -221,10 +221,10 @@ func TestAngleGuard(t *testing.T) {
 	// a kick loop: active, angle joins, live dropped 10 s later -- twice
 	for round := 0; round < 2; round++ {
 		base := t0.Add(time.Duration(round) * time.Minute)
-		g.observe(srv, "active", true, base)
+		g.observe(srv, "active", true, true, base)
 		g.started(srv, base.Add(2*time.Second))
-		g.observe(srv, "active", true, base.Add(5*time.Second))
-		msg := g.observe(srv, "disconnected", true, base.Add(10*time.Second))
+		g.observe(srv, "active", true, true, base.Add(5*time.Second))
+		msg := g.observe(srv, "disconnected", true, true, base.Add(10*time.Second))
 		if (msg != "") != (round == 1) {
 			t.Fatalf("round %d: msg %q", round, msg)
 		}
@@ -239,10 +239,10 @@ func TestAngleGuard(t *testing.T) {
 	h := angleGuardT{blocked: map[string]time.Time{}}
 	for round := 0; round < 3; round++ {
 		base := t0.Add(time.Duration(round) * 10 * time.Minute)
-		h.observe(srv, "active", true, base)
+		h.observe(srv, "active", true, true, base)
 		h.started(srv, base)
-		h.observe(srv, "active", true, base.Add(time.Minute))
-		if msg := h.observe(srv, "disconnected", true, base.Add(2*time.Minute)); msg != "" {
+		h.observe(srv, "active", true, true, base.Add(time.Minute))
+		if msg := h.observe(srv, "disconnected", true, true, base.Add(2*time.Minute)); msg != "" {
 			t.Fatalf("late drop blocked: %q", msg)
 		}
 	}
@@ -288,5 +288,36 @@ func TestAngleBackoff(t *testing.T) {
 		if got := angleBackoff(n); got != w {
 			t.Errorf("angleBackoff(%d) = %v, want %v", n, got, w)
 		}
+	}
+}
+
+func TestAngleGuardServerRestart(t *testing.T) {
+	g := angleGuardT{blocked: map[string]time.Time{}}
+	t0 := time.Unix(1000, 0)
+	srv := "1.2.3.4:27960"
+	for round := 0; round < 3; round++ {
+		base := t0.Add(time.Duration(round) * time.Minute)
+		g.observe(srv, "active", true, true, base)
+		g.started(srv, base.Add(2*time.Second))
+		// the server restarts: the angle is gone too
+		if msg := g.observe(srv, "disconnected", true, false, base.Add(10*time.Second)); msg != "" {
+			t.Fatalf("server restart blocked angles: %q", msg)
+		}
+	}
+}
+
+func TestKeyFilesAndSameDir(t *testing.T) {
+	if isKeyFile("hunkusage.dat") || isKeyFile("servercache.dat") || !isKeyFile("xmodguid.dat") {
+		t.Fatal("isKeyFile caches")
+	}
+	d := t.TempDir()
+	if err := os.WriteFile(filepath.Join(d, "etkey"), []byte("k"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := removeSharedKeys(d, []string{d}); got != nil {
+		t.Fatalf("same dir: %+v", got)
+	}
+	if _, err := os.Stat(filepath.Join(d, "etkey")); err != nil {
+		t.Fatal("key in the live folder removed")
 	}
 }

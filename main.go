@@ -304,12 +304,19 @@ func handleStop(w http.ResponseWriter, r *http.Request) {
 		// External command: never under st.mu.
 		_ = killProcessByName("obs64.exe")
 	}
-	deployMu.Lock() // no deploy may respawn ET while we take it down
+	lateAdoptCancel.Store(true) // a late look for the live ET (after an update) ends here
+	deployMu.Lock()             // no deploy may respawn ET while we take it down
 	st.mu.Lock()
 	st.desired = false
 	st.kill()
 	st.currentServer = ""
+	unmanaged := !st.runningLocked()
 	st.mu.Unlock()
+	if unmanaged && cfg.PipeAddr != "" {
+		// a live ET the agent never took over (pipe answered late after an
+		// update) would keep streaming: stop means stop
+		killPipeOwner(cfg.PipeAddr, "live")
+	}
 	deployMu.Unlock()
 
 	// abort any in-flight replay so it does not linger against a stopped broadcast
