@@ -225,11 +225,13 @@ func (in *instance) pipeLoop() {
 		running := in.etCmd != nil || in.adopted
 		in.mu.Unlock()
 		if !running {
+			refused = 0
 			time.Sleep(pipeDialAfter)
 			continue
 		}
 		conn, err := dialPipe(in.pipeAddr)
 		if err != nil {
+			refused = 0
 			time.Sleep(3 * time.Second)
 			continue
 		}
@@ -242,12 +244,20 @@ func (in *instance) pipeLoop() {
 		in.mu.Unlock()
 
 		pc.send(pipeHello())
+		helloAt := time.Now()
 		why := in.readPipe(pc, hbName)
 		pc.close()
 		// a WolfTV 1.6 client closes a connection with a wrong pipe token at
 		// once, without a word: an ET started with another token (pipe-token
-		// lost or replaced) can never be driven -- restart it with ours
-		if why == pipeRefused {
+		// lost or replaced) can never be driven -- restart it with ours. Only
+		// an ET we adopted can hold another token (one we started has ours),
+		// and only an instant close counts: a local program connecting to the
+		// port pushes our connection out of the client's waiting slot too,
+		// and must never get the stream restarted that way
+		in.mu.Lock()
+		adopted := in.adopted
+		in.mu.Unlock()
+		if why == pipeRefused && adopted && time.Since(helloAt) < 1500*time.Millisecond {
 			refused++
 		} else {
 			refused = 0
@@ -259,6 +269,7 @@ func (in *instance) pipeLoop() {
 			in.pipeUp = false
 			in.mu.Unlock()
 			in.killHung()
+			kickWatchdog()
 		}
 
 		in.mu.Lock()
