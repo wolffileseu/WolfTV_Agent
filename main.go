@@ -390,6 +390,7 @@ func liveStatus() (map[string]any, bool) {
 		},
 		"pipe_hung_count": st.hungCount,
 		"angles":          anglesBrief(), // camera angles: count, on air, picture in picture
+		"on_air_slot":     liveFollowSlot(st.tele, st.curTarget, st.curTargetSlot),
 	}
 	if st.etCmd != nil {
 		resp["uptime_sec"] = int(time.Since(st.startedAt).Seconds())
@@ -425,6 +426,13 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 			t := a.tele
 			a.mu.Unlock()
 			resp["following"] = followingName(t, false, "", -1)
+			resp["on_air_slot"] = liveFollowSlot(t, "", -1)
+		}
+	}
+	// not during a replay: its player is not the live camera's
+	if slot, ok := resp["on_air_slot"].(int); ok && !replay.onAir() {
+		if p := onAirPlayer(slot); p != nil {
+			resp["on_air"] = p
 		}
 	}
 	obsUp, streaming, checked := cachedOBSStatus()
@@ -554,12 +562,7 @@ func handlePlayers(w http.ResponseWriter, r *http.Request) {
 	out := make([]map[string]any, 0, len(players))
 	for _, p := range players {
 		ping, hasPing := pings[strings.ToLower(cleanName(p.Name))]
-		team := "spec"
-		if p.Team == 1 {
-			team = "axis"
-		} else if p.Team == 2 {
-			team = "allies"
-		}
+		team := teamName(p.Team)
 		out = append(out, map[string]any{
 			"slot":       p.Slot,
 			"name":       p.Name,
@@ -691,6 +694,7 @@ func main() {
 	case quickEditOff:
 		log.Println("console: QuickEdit disabled -- clicking the window can no longer freeze the agent")
 	}
+	prevRun := startRunLog()                       // agent-run.json + crash-fatal.log: how the previous run ended
 	st.pipeAddr = cfg.PipeAddr                     // the live instance uses the existing pipe_addr
 	waitForPredecessor(cfg.Listen, 10*time.Second) // after a restart: let the old process let go of ET's pipe first
 	adoptOrRestartLiveET()                         // re-attach to a healthy live ET, or kill a hung one
@@ -728,6 +732,7 @@ func main() {
 	route("/start", handleStart, slowHandlerTimeout)
 	route("/switch", handleSwitch, slowHandlerTimeout)
 	route("/exec", handleExec, fast)
+	route("/flag", handleFlag, fast) // the game's team flags (overlay name bar)
 	route("/stop", handleStop, slowHandlerTimeout)
 	route("/status", handleStatus, fast)
 	route("/events", handleEvents, fast)
@@ -778,7 +783,14 @@ func main() {
 		os.Unsetenv("WTV_RESTART_REASON")
 	}
 	alertEvent("start", startMsg)
+	if prevRun != "" {
+		log.Println("runlog:", prevRun)
+		if !strings.Contains(prevRun, "ended normally") {
+			alertEvent("agent-exit", prevRun)
+		}
+	}
 	goGuarded("console-icon", setConsoleIcon) // WolfTV icon on the console window (Windows; silent)
+	watchExitSignals()                        // records why the agent was stopped
 	if consoleInteractive() {
 		log.Println("console: type 'help' and press Enter for commands (Up/Down = history)")
 		startConsoleInput()
@@ -787,6 +799,7 @@ func main() {
 	// port once the previous process releases it.
 	err := serveWithRetry(cfg.Listen, nil)
 	log.Println("http: server stopped:", err)
+	markExit(fmt.Sprintf("http server stopped: %v", err))
 	console.flush(2 * time.Second)
 	restoreConsoleBounded()
 	os.Exit(1)

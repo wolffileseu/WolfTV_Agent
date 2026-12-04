@@ -440,6 +440,13 @@ func screenLoop() {
 			}
 			rp.mu.Unlock()
 		}
+		// the player on air: the team next to the name
+		if want == "live" && strings.TrimSpace(following) != "" {
+			if p := onAirPlayer(liveFollowSlot(tele, "", -1)); p != nil {
+				team := p["team"].(string)
+				following = cleanName(following) + " (" + strings.ToUpper(team[:1]) + team[1:] + ")" // ASCII: any font
+			}
+		}
 		if tele.Server != "" && tele.Server != hostFor {
 			screen.Lock()
 			screen.hostFor, screen.host = tele.Server, ""

@@ -39,3 +39,6 @@ backup-before-restore-*.tar.gz
 
 # the agent's pipe secret (when the agent runs from this folder)
 pipe-token
+agent-run.json
+crash-fatal.log
+crash-fatal.log.old

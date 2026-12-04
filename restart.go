@@ -39,6 +39,7 @@ func reexec() error {
 // reexecAs starts exe as the replacement; reason reaches the new process (its
 // start alert says why it started) via WTV_RESTART_REASON.
 func reexecAs(exe, reason string) error {
+	markExit("re-exec (" + reason + ")") // before the replacement reads agent-run.json
 	if s := os.Getenv("WTV_SUPERVISOR"); s != "" {
 		// systemd (Restart=always) or the container's loop starts the next
 		// agent as soon as this one exits: spawning one here would run two.
@@ -59,6 +60,7 @@ func reexecAs(exe, reason string) error {
 	// switches to raw mode itself); take it back if the spawn fails.
 	restoreConsoleBounded()
 	if err := cmd.Start(); err != nil {
+		unmarkExit()        // still running
 		go reapplyConsole() // plain go: goGuarded here would form an init cycle via the crash restart
 		return err
 	}

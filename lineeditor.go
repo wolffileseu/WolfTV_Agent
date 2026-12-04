@@ -21,10 +21,8 @@ import (
 	"io"
 	"log"
 	"os"
-	"os/signal"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -257,16 +255,8 @@ func startConsoleInput() {
 	editor.start()
 	goGuarded("console-input", func() { rawInputLoop(rc, editor) })
 
-	// Ctrl+C / window close / SIGTERM: leave the terminal usable on the way out.
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
-	goGuarded("console-signal", func() {
-		s := <-sig
-		restoreConsoleBounded()
-		log.Printf("console: %v received -- exiting", s)
-		console.flush(time.Second)
-		os.Exit(130)
-	})
+	// Ctrl+C / window close / SIGTERM: watchExitSignals (runlog.go) restores
+	// the terminal and records the reason.
 }
 
 // rawInputLoop feeds typed characters to the editor and runs finished lines.

@@ -55,7 +55,11 @@ var crashRestartFn = reexecOnCrash
 
 // crashExitFn is called after a crash report + (optional) restart. Overridable
 // so tests do not exit the process.
-var crashExitFn = func(code int) { restoreConsoleBounded(); os.Exit(code) }
+var crashExitFn = func(code int) {
+	markExit(fmt.Sprintf("panic, exit code %d (report: crash-*.log)", code))
+	restoreConsoleBounded()
+	os.Exit(code)
+}
 
 // crashDir is where crash-<ts>.log / crashes.log are written. Overridable in
 // tests so they can inspect the files without polluting the repo root. Default

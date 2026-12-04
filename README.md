@@ -181,6 +181,7 @@ within `http_handler_timeout_sec` (default 10 s) or return `503`; `/start`,
 | `/players` | GET | live roster (slot, team, ping, bot, current) |
 | `/follow` | POST | point the camera at a player slot |
 | `/exec` | POST | send a console command to the live client |
+| `/flag?team=axis\|allies` | GET | the game's own team flag (`gfx/limbo/flag_*.tga` from `etmain/pak0.pk3` under `fs_basepath`, the folder of `et_path` or `fs_homepath`) as PNG -- the panel overlay's name bar; read from the player's own game data, never shipped with WolfTV |
 | `/events` | GET | live feed: kills, highlights, demo segments |
 | `/scene` | GET/POST | read / switch the OBS program scene; without OBS the agent's own live / replay / standby picture |
 | `/stream/config` | GET/POST | stream quality: resolution, fps, bitrate, encoder, x264 preset, GPU rendering — applied live, kept in `stream.json` ([details](#stream-quality-and-gpu)) |
@@ -236,6 +237,7 @@ command line.
 | `agent_version` | version of the running binary |
 | `et_running`, `adopted`, `uptime_sec` | live ET process state (`adopted` = inherited across an agent restart) |
 | `server`, `watchdog`, `pipeline`, `telemetry`, `following`, `client_version` | what the live instance is doing; `following` is the name of the player on air (with camera angles: the angle on air's player, empty in free cam); `telemetry.following` is the client's raw report (often the slot number given to `follow`) |
+| `on_air_slot`, `on_air` | the slot the camera on air shows (`-1` = free cam) and, from the player list (refreshed every 5 s in the background), `on_air` = `{slot, name, name_clean, team}` with `team` `axis`/`allies` -- the panel overlay's name bar; missing in free cam or while the list is unknown. The agent's own ffmpeg overlay writes `Following: <name> (Axis)` |
 | `audio` | `{monitor, level, silent_sec, ok, default_device, device_ok}` |
 | `obs_up`, `streaming`, `obs_checked_sec` | OBS state from the background poller and its age |
 | `obs_enabled` | `false` when the agent runs without OBS |
@@ -692,6 +694,34 @@ is shown on `/status` → `last_crash`.
 or `os.Exit`; for those the autostart task captures stderr into
 `crash-stderr.log` and restarts the process.
 
+### Why did the agent stop? (`agent-run.json`, `crash-fatal.log`)
+
+Since v1.13.0 every run is recorded, however it ends:
+
+- **`agent-run.json`**: this run's pid, version, start, last sign of life
+  (every 30 s, with heap, memory from the OS and goroutine count) and, on
+  every orderly exit, the reason -- `signal terminated (Ctrl+C, console window
+  closed, service stop or system shutdown)`, `re-exec (restart / update to
+  vX / crash)`, `panic, exit code 2`, `liveness stall ...`, `http server
+  stopped ...`. Every exit also logs an `exit: <reason>` line.
+- **`crash-fatal.log`**: the Go runtime writes its dying words here
+  (`fatal error: concurrent map writes`, out of memory, a panic outside the
+  guarded goroutines), with **every goroutine's stack** -- they used to go only
+  to the console window and were gone when it closed. Any start appends a
+  `=== agent <version> pid <n> started ... ===` line; the file is rotated to
+  `.old` past 8 MB.
+- **On the next start** the agent logs `runlog: previous agent run (...)` --
+  *ended normally* with the reason, *DIED of a Go runtime error* with the
+  failing place (e.g. `Go runtime error in internal/runtime/maps.fatal (a map
+  used by two goroutines at once), from main.(*x).y`), or *ENDED WITHOUT A
+  WORD* (stopped from outside: console window closed hard, Task Manager,
+  PC shutdown or sleep, the OS ending it) with the last memory figures -- and
+  sends the last two as a Discord alert (`agent-exit`).
+- Every 10 minutes a `health:` line: uptime, heap, memory from the OS,
+  goroutines, ET / pipe state and server -- a growing figure shows a leak.
+
+Send `crash-fatal.log` and the agent log when the agent stopped on its own.
+
 ### Autostart (Windows Task Scheduler)
 
 The machine auto-logs in, the Task Scheduler starts the agent in the
@@ -768,6 +798,8 @@ All next to the binary / `config.json`, all git-ignored:
 | `hang-<ts>.log` | goroutine dump of a liveness stall |
 | `crashes.log` | one line per crash or stall |
 | `crash-stderr.log` | fatal runtime errors (from the autostart redirect) |
+| `agent-run.json` | this run: pid, start, last sign of life, memory, exit reason -- read on the next start to report how it ended |
+| `crash-fatal.log` | fatal Go runtime errors with every goroutine's stack (also when no stderr redirect is set up) |
 | `wolftv-agent.exe.old` | previous binary after a Windows self-update (removed on the next start) |
 
 ## Alerts (Discord)
