@@ -52,6 +52,7 @@ One Go binary, Windows and Linux, no runtime dependencies.
 - [Reliability](#reliability) — hang protection, crash restart, autostart, log rotation
 - [Alerts (Discord)](#alerts-discord) · [Self-update](#self-update)
 - [Camera angles](#camera-angles) — 2–4 cameras on the same server, hard cuts, picture in picture
+- [RTCW](#rtcw) — the WolfTV RTCW client (iortcw), `game: rtcw`
 - [TV servers (ETLTV)](#tv-servers-etltv) — broadcast from an ET:Legacy TV server, no player slots on the game server
 - [Replay cinema](#replay-cinema) — two-instance model, auto-director
 - [PK3 cleanup on rotation](#pk3-cleanup-on-rotation)
@@ -265,6 +266,7 @@ most important keys:
 | `listen` | `0.0.0.0:8788` | HTTP address |
 | `token` | — | bearer token, ≥ 16 chars (use 32+) |
 | `et_path`, `et_exe_name`, `et_args` | — / `wolftv.exe` | ET binary and launch args; pin every cvar the live instance depends on in `et_args` |
+| `game` | `et` | `et` = WolfTV ET client, `rtcw` = WolfTV RTCW client — see [RTCW](#rtcw) |
 | `resolution` | — | `480p` / `540p` / `720p` / `900p` / `1080p` / `1440p` / `2160p`, see below; the panel overrides it |
 | `obs_addr`, `obs_password`, `obs_path` | `localhost:4455` | obs-websocket; `obs_path` lets the agent launch OBS |
 | `obs_enabled` | `true` | `false` = run without OBS (headless server, see below): when the agent streams it switches the picture itself, `/preview` grabs the agent's own picture; with `stream_url` the agent streams with ffmpeg; needs a restart |
@@ -926,6 +928,30 @@ applied live.
 - Angles survive an agent restart like the live ET (taken over by their pipe
   port, `angle_pipe_base`, when `angles/a<k>/.wtv-pid` names that ET). An angle the server dropped is restarted after
   20 s.
+
+## RTCW
+
+The agent also drives the **WolfTV RTCW client**
+([WolfTV_Client_RTCW](https://github.com/wolffileseu/WolfTV_Client_RTCW),
+iortcw based): same pipe protocol, so director, rotation, chat bridge,
+`/players`, `on_air`, demo segments and replays work the same way. Set
+`"game": "rtcw"` and point `et_path` / `et_exe_name` at `wolftv-rtcw.x86.exe`
+(Windows, 32-bit for the mods' DLLs) or `wolftv-rtcw.x86_64` (Linux);
+`fs_basepath` is the RTCW folder with `main/` (the 1.41 paks).
+
+- One agent runs one game. For an ET and an RTCW stream run two agents (own
+  folder, `listen` port, `pipe_addr` / `angle_pipe_base`, stream target).
+- After `team s` the agent also sends `CloseLimboMenu`: RTCW opens its limbo
+  menu (team selection) for a spectator, over the whole picture.
+- `/flag` serves no images for RTCW (its own flags are period flags with a
+  swastika); the panel draws its own flag.
+- `resolution` works (`r_mode -1` + `r_customwidth/height`; iortcw draws the HUD
+  for widescreen). `cl_profile` and `r_windowLocation` are ET:Legacy cvars:
+  harmless but without effect on RTCW (headless ffmpeg capture uses 0,0).
+- `/status` reports `game`.
+- Tested 2026-12-28 on Linux against a local iortcw server with a second
+  client as player: start, spectator + limbo menu closed, director followed the
+  player, `on_air` with name and team. Not yet on Windows/OBS.
 
 ## TV servers (ETLTV)
 

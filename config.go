@@ -15,6 +15,9 @@ type Config struct {
 	EtPath    string   `json:"et_path"`     // "C:\\ETLegacy\\wolftv.exe"
 	EtExeName string   `json:"et_exe_name"` // "wolftv.exe"
 	EtArgs    []string `json:"et_args"`     // extra args
+	// Game the camera client plays: "et" (WolfTV ET client, default) or
+	// "rtcw" (WolfTV RTCW client, iortcw based). See game.go.
+	Game string `json:"game"`
 	// Resolution preset (480p|540p|720p|900p|1080p|1440p|2160p) translated into r_mode/
 	// r_customwidth/r_customheight at launch, for both instances. Explicit
 	// r_custom* in et_args wins. "" = leave et_args untouched.
@@ -413,6 +416,7 @@ func applyDefaults(c *Config, warn bool) {
 			*v = d
 		}
 	}
+	c.Game = normGame(c.Game)
 	if c.EtExeName == "" {
 		c.EtExeName = "wolftv.exe"
 	}

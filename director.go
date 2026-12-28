@@ -366,7 +366,9 @@ func directorLoop() {
 		// 1) go spectator once per map
 		if !st.specSent {
 			if time.Since(st.activeSince) > time.Duration(cfg.SpecDelaySec)*time.Second {
-				st.pipeExecLocked("team s")
+				for _, line := range specCommands() {
+					st.pipeExecLocked(line)
+				}
 				for _, line := range cfg.PostConnectExec {
 					st.pipeExecLocked(line)
 					log.Println("director: post-connect exec:", maskSecrets(line))

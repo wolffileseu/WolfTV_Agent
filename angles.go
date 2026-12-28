@@ -867,7 +867,9 @@ func angleLoop() {
 						in.activeSince = time.Now()
 					}
 					if !in.specSent && time.Since(in.activeSince) > time.Duration(cfg.SpecDelaySec)*time.Second {
-						in.pipeExecLocked("team s")
+						for _, line := range specCommands() {
+							in.pipeExecLocked(line)
+						}
 						for _, line := range cfg.PostConnectExec {
 							in.pipeExecLocked(line)
 						}

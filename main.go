@@ -372,6 +372,7 @@ func liveStatus() (map[string]any, bool) {
 		"et_running":     st.etCmd != nil || st.adopted,
 		"adopted":        st.adopted,
 		"agent_version":  version,
+		"game":           cfg.Game,
 		"server":         st.currentServer,
 		"watchdog":       st.desired,
 		"pipeline":       st.pipeUp,

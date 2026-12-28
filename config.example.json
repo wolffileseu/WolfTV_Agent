@@ -4,6 +4,8 @@
 
   "et_path": "C:\\Stream\\ETLegacy\\wolftv.exe",
   "et_exe_name": "wolftv.exe",
+  "_comment_game": "Game of the camera client: \"et\" (WolfTV ET client, default) or \"rtcw\" (WolfTV RTCW client, github.com/wolffileseu/WolfTV_Client_RTCW: et_path/et_exe_name = wolftv-rtcw.x86.exe on Windows, wolftv-rtcw.x86_64 on Linux). rtcw: the limbo menu is closed after \"team s\", /flag serves no images (the panel draws its own). One agent runs one game: run a second agent (own folder, listen port, pipe ports) for the other game.",
+  "game": "et",
   "_comment_et_args": "Pin every cvar the live instance depends on here: command-line +set is applied AFTER the config file is exec'd, which makes the live instance immune to what the replay instance (same homepath, same etconfig.cfg) persists. s_initsound / cl_wtvFallback / db_mode are pinned for exactly that reason -- the replay instance forces them to 0/0/1.",
   "et_args": ["+set", "fs_homepath", "C:\\Stream\\livehome", "+set", "fs_game", "silent", "+set", "cl_wtvPort", "8790", "+set", "cl_wtvTitle", "WolfTV-1", "+set", "cl_wtvDemo", "1", "+set", "cl_wtvFallback", "1", "+set", "s_initsound", "1", "+set", "db_mode", "2"],
   "_comment_resolution": "Stream resolution preset: 480p | 540p | 720p | 900p | 1080p | 1440p | 2160p. The panel (System -> Stream quality) overrides it live (stream.json). Translated into +set r_mode -1 / r_customwidth / r_customheight for BOTH the live and replay instance, so you don't hand-edit those. Explicit r_custom* in et_args always wins (and is logged once). Unknown value -> warns and falls back to 1080p. Omit or leave empty to drive resolution purely from et_args.",

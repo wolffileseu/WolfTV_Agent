@@ -56,6 +56,12 @@ func flagPNG(team string) ([]byte, error) {
 	if b, ok := flagCache.png[team]; ok {
 		return b, nil
 	}
+	if cfg.Game == GameRTCW {
+		// RTCW's own flag images are the period flags (ui_mp/assets/ger_flag.tga
+		// carries a swastika, unlawful to show in Germany and elsewhere): never
+		// served -- the panel draws its own flag instead.
+		return nil, errors.New("no flags for rtcw")
+	}
 	var lastErr error = errors.New("pak0.pk3 not found")
 	for _, pak := range pak0Candidates() {
 		img, err := tgaFromZip(pak, flagFiles[team])

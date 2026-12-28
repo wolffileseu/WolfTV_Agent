@@ -4,6 +4,8 @@
   "token": "CHANGE_ME_LONG_RANDOM_TOKEN",
   "et_path": "/opt/etlegacy/wolftv",
   "et_exe_name": "wolftv",
+  "_comment_game": "Game of the camera client: \"et\" (WolfTV ET client, default) or \"rtcw\" (WolfTV RTCW client, github.com/wolffileseu/WolfTV_Client_RTCW: et_path/et_exe_name = wolftv-rtcw.x86.exe on Windows, wolftv-rtcw.x86_64 on Linux). rtcw: the limbo menu is closed after \"team s\", /flag serves no images (the panel draws its own). One agent runs one game: run a second agent (own folder, listen port, pipe ports) for the other game.",
+  "game": "et",
   "_comment_et_args": "Pin every cvar the live instance depends on here: command-line +set is applied AFTER the config file is exec'd, which makes the live instance immune to what the replay instance (same homepath, same etconfig.cfg) persists. s_initsound / cl_wtvFallback / db_mode are pinned for exactly that reason -- the replay instance forces them to 0/0/1.",
   "et_args": [
     "+set",

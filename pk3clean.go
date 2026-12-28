@@ -79,11 +79,11 @@ func parsePK3Rules(raw []PK3RuleJSON) ([]pk3Rule, error) {
 		if strings.ContainsAny(folder, `/\`) || folder == "." || folder == ".." {
 			return nil, fmt.Errorf("rule %d: folder %q must be a bare directory name (no path separators)", i, folder)
 		}
-		if strings.EqualFold(folder, "etmain") {
-			// Enforced here so a config that misuses etmain is caught at load
-			// time, before any deletion runs.
-			return nil, fmt.Errorf("rule %d: etmain is protected and cannot be a cleanup target -- "+
-				"the base paks (pak0.pk3, pak1.pk3, ...) must never be deleted", i)
+		if isProtectedEtmain(folder) {
+			// Enforced here so a config that misuses etmain (RTCW: main) is
+			// caught at load time, before any deletion runs.
+			return nil, fmt.Errorf("rule %d: %s is a base folder (etmain / main) and protected, not a cleanup target -- "+
+				"the base paks (pak0.pk3, mp_pak0.pk3, ...) must never be deleted", i, folder)
 		}
 		var mode pk3RuleMode
 		switch strings.ToLower(strings.TrimSpace(r.Mode)) {
@@ -117,7 +117,8 @@ func parsePK3Rules(raw []PK3RuleJSON) ([]pk3Rule, error) {
 // rules, but this second check inside applyRule means even a caller that
 // bypasses the parser cannot delete a base pak.
 func isProtectedEtmain(folder string) bool {
-	return strings.EqualFold(folder, "etmain")
+	// etmain (ET) and main (RTCW) hold the base paks of either game
+	return strings.EqualFold(folder, "etmain") || strings.EqualFold(folder, "main")
 }
 
 // protectedPK3Patterns are basenames (filepath.Match syntax, lower-case) that
