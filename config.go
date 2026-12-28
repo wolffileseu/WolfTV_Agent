@@ -21,12 +21,15 @@ type Config struct {
 	// Resolution preset (480p|540p|720p|900p|1080p|1440p|2160p) translated into r_mode/
 	// r_customwidth/r_customheight at launch, for both instances. Explicit
 	// r_custom* in et_args wins. "" = leave et_args untouched.
-	Resolution      string `json:"resolution"`
-	ObsPath         string `json:"obs_path"`          // obs64.exe ("" = never launch)
-	ObsAddr         string `json:"obs_addr"`          // "localhost:4455"
-	ObsPassword     string `json:"obs_password"`      // "" = none
-	ObsBrowserInput string `json:"obs_browser_input"` // overlay source name, "" = skip
-	KillObsOnStop   bool   `json:"kill_obs_on_stop"`
+	Resolution string `json:"resolution"`
+	ObsPath    string `json:"obs_path"` // obs64.exe ("" = never launch)
+	// ObsArgs are extra command-line arguments when the agent launches OBS,
+	// e.g. ["--multi", "--portable"] for a second OBS (second game/channel).
+	ObsArgs         []string `json:"obs_args"`
+	ObsAddr         string   `json:"obs_addr"`          // "localhost:4455"
+	ObsPassword     string   `json:"obs_password"`      // "" = none
+	ObsBrowserInput string   `json:"obs_browser_input"` // overlay source name, "" = skip
+	KillObsOnStop   bool     `json:"kill_obs_on_stop"`
 	// ObsEnabled false runs the agent without OBS (headless Linux test box):
 	// ET, director, chat, replays work; no stream, scenes and preview are no-ops.
 	ObsEnabled *bool `json:"obs_enabled,omitempty"`

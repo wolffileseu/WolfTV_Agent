@@ -269,6 +269,7 @@ most important keys:
 | `game` | `et` | `et` = WolfTV ET client, `rtcw` = WolfTV RTCW client — see [RTCW](#rtcw) |
 | `resolution` | — | `480p` / `540p` / `720p` / `900p` / `1080p` / `1440p` / `2160p`, see below; the panel overrides it |
 | `obs_addr`, `obs_password`, `obs_path` | `localhost:4455` | obs-websocket; `obs_path` lets the agent launch OBS |
+| `obs_args` | — | extra arguments when the agent launches OBS, e.g. `["--multi", "--portable"]` for a second OBS (ET + RTCW on one PC, see [RTCW](#rtcw)); with `--multi`, `kill_obs_on_stop` closes only the OBS this agent launched |
 | `obs_enabled` | `true` | `false` = run without OBS (headless server, see below): when the agent streams it switches the picture itself, `/preview` grabs the agent's own picture; with `stream_url` the agent streams with ffmpeg; needs a restart |
 | `scene_live`, `scene_replay`, `scene_standby` | `Live` | OBS scene names |
 | `scene_angles` | `Live 2` … | OBS scenes of camera angle 2..4, see [Camera angles](#camera-angles) |
@@ -939,8 +940,21 @@ iortcw based): same pipe protocol, so director, rotation, chat bridge,
 (Windows, 32-bit for the mods' DLLs) or `wolftv-rtcw.x86_64` (Linux);
 `fs_basepath` is the RTCW folder with `main/` (the 1.41 paks).
 
-- One agent runs one game. For an ET and an RTCW stream run two agents (own
-  folder, `listen` port, `pipe_addr` / `angle_pipe_base`, stream target).
+- One agent runs one game. For an ET and an RTCW stream on **one PC** run two
+  agents, each from its own folder (own `config.json`, pipe token, logs) with
+  its own `listen` port (8788 / 8789), `pipe_addr`, `replay_pipe_addr`,
+  `angle_pipe_base`, `et_exe_name` and stream target, under the same Windows
+  user. The agents find their game by `et_exe_name`, so they never close each
+  other's game.
+- Two Twitch channels need two OBS: copy the OBS folder for the second one
+  (e.g. `C:\OBS-RTCW`), so it keeps its own scenes, profile and websocket
+  port, and give that agent `"obs_path": "C:\\OBS-RTCW\\bin\\64bit\\obs64.exe"`,
+  `"obs_args": ["--multi", "--portable"]`, `"obs_addr": "localhost:4456"`
+  (set 4456 in that OBS under Tools → WebSocket Server Settings). The first
+  agent's OBS gets `"obs_args": ["--multi"]` too. Sound: both games play on
+  the same device, so use an *Application Audio Capture* source per OBS
+  (the game's exe) instead of desktop audio. NVENC: current NVIDIA drivers
+  allow several encodes at once on GeForce cards (two streams are fine).
 - After `team s` the agent also sends `CloseLimboMenu`: RTCW opens its limbo
   menu (team selection) for a spectator, over the whole picture.
 - `/flag` serves no images for RTCW (its own flags are period flags with a

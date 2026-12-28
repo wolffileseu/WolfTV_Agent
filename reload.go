@@ -82,6 +82,7 @@ func configChanges(old, next Config) (changed, needsRestart []string) {
 	hot("obs_addr", old.ObsAddr != next.ObsAddr)
 	hot("obs_password", old.ObsPassword != next.ObsPassword)
 	hot("obs_path", old.ObsPath != next.ObsPath)
+	hot("obs_args", strings.Join(old.ObsArgs, "\x00") != strings.Join(next.ObsArgs, "\x00"))
 	hot("obs_browser_input", old.ObsBrowserInput != next.ObsBrowserInput)
 	hot("kill_obs_on_stop", old.KillObsOnStop != next.KillObsOnStop)
 	hot("dir_min_sec", old.DirMinSec != next.DirMinSec)
@@ -158,6 +159,7 @@ func applyLiveConfig(n *Config) {
 	cfg.ObsAddr = n.ObsAddr
 	cfg.ObsPassword = n.ObsPassword
 	cfg.ObsPath = n.ObsPath
+	cfg.ObsArgs = n.ObsArgs
 	cfg.ObsBrowserInput = n.ObsBrowserInput
 	cfg.KillObsOnStop = n.KillObsOnStop
 	cfg.DirMinSec = n.DirMinSec

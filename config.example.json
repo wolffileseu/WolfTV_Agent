@@ -12,6 +12,8 @@
   "resolution": "1080p",
 
   "obs_path": "C:\\Program Files\\obs-studio\\bin\\64bit\\obs64.exe",
+  "_comment_obs_args": "extra OBS launch arguments; a second OBS (ET + RTCW on one PC): [\"--multi\", \"--portable\"] -- see README RTCW",
+  "obs_args": [],
   "obs_addr": "127.0.0.1:4455",
   "obs_password": "CHANGE_ME_OBS_WEBSOCKET_PASSWORD",
   "kill_obs_on_stop": false,

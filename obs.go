@@ -6,7 +6,9 @@ import (
 	"net"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/andreykaipov/goobs"
@@ -51,6 +53,34 @@ func obsClient() (*goobs.Client, error) {
 	return goobs.New(cfg.ObsAddr, obsOptions()...)
 }
 
+// obsPID is the OBS this agent launched (0 = none / ended).
+var obsPID atomic.Int64
+
+// obsMulti: OBS runs as one of several (obs_args has --multi): never kill
+// OBS by name then, it would take the other game's stream down too.
+func obsMulti() bool {
+	for _, a := range cfg.ObsArgs {
+		if strings.EqualFold(strings.TrimSpace(a), "--multi") {
+			return true
+		}
+	}
+	return false
+}
+
+// killOwnOBS ends OBS on /stop (kill_obs_on_stop): the OBS this agent
+// launched, else -- unless several OBS run -- every obs64.exe as before.
+func killOwnOBS() {
+	if pid := int(obsPID.Load()); pid > 0 {
+		killPID(pid, "obs", "stop (kill_obs_on_stop)")
+		return
+	}
+	if obsMulti() {
+		log.Println("obs: not closed on stop -- several OBS run (obs_args --multi) and this agent did not launch this one")
+		return
+	}
+	_ = killProcessByName("obs64.exe")
+}
+
 func ensureOBS() (*goobs.Client, error) {
 	if !obsOn() {
 		return nil, errOBSOff
@@ -62,11 +92,13 @@ func ensureOBS() (*goobs.Client, error) {
 		return nil, errors.New("obs not reachable and obs_path not configured")
 	}
 	log.Println("obs: launching", cfg.ObsPath)
-	cmd := exec.Command(cfg.ObsPath, "--disable-shutdown-check")
+	cmd := exec.Command(cfg.ObsPath, append([]string{"--disable-shutdown-check"}, cfg.ObsArgs...)...)
 	cmd.Dir = filepath.Dir(cfg.ObsPath)
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
+	obsPID.Store(int64(cmd.Process.Pid))
+	go func() { _ = cmd.Wait(); obsPID.CompareAndSwap(int64(cmd.Process.Pid), 0) }()
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		time.Sleep(2 * time.Second)

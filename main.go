@@ -302,7 +302,7 @@ func handleStop(w http.ResponseWriter, r *http.Request) {
 	if cfg.KillObsOnStop && obsOn() {
 		// platform_windows.go / platform_linux.go pick taskkill vs pkill.
 		// External command: never under st.mu.
-		_ = killProcessByName("obs64.exe")
+		killOwnOBS()
 	}
 	lateAdoptCancel.Store(true) // a late look for the live ET (after an update) ends here
 	deployMu.Lock()             // no deploy may respawn ET while we take it down
