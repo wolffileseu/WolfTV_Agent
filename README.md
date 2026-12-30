@@ -53,6 +53,7 @@ One Go binary, Windows and Linux, no runtime dependencies.
 - [Alerts (Discord)](#alerts-discord) · [Self-update](#self-update)
 - [Camera angles](#camera-angles) — 2–4 cameras on the same server, hard cuts, picture in picture
 - [RTCW](#rtcw) — the WolfTV RTCW client (iortcw), `game: rtcw`
+  · [TrueCombat:Elite](#truecombatelite-and-a-third-camera-on-the-same-pc) — third camera on one PC, own exe name
 - [TV servers (ETLTV)](#tv-servers-etltv) — broadcast from an ET:Legacy TV server, no player slots on the game server
 - [Replay cinema](#replay-cinema) — two-instance model, auto-director
 - [PK3 cleanup on rotation](#pk3-cleanup-on-rotation)
@@ -266,7 +267,7 @@ most important keys:
 | `listen` | `0.0.0.0:8788` | HTTP address |
 | `token` | — | bearer token, ≥ 16 chars (use 32+) |
 | `et_path`, `et_exe_name`, `et_args` | — / `wolftv.exe` | ET binary and launch args; pin every cvar the live instance depends on in `et_args` |
-| `game` | `et` | `et` = WolfTV ET client, `rtcw` = WolfTV RTCW client — see [RTCW](#rtcw) |
+| `game` | `et` | `et` = WolfTV ET client (also for ET mods like TrueCombat:Elite), `rtcw` = WolfTV RTCW client — see [RTCW](#rtcw) |
 | `resolution` | — | `480p` / `540p` / `720p` / `900p` / `1080p` / `1440p` / `2160p`, see below; the panel overrides it |
 | `obs_addr`, `obs_password`, `obs_path` | `localhost:4455` | obs-websocket; `obs_path` lets the agent launch OBS |
 | `obs_args` | — | extra arguments when the agent launches OBS, e.g. `["--multi", "--portable"]` for a second OBS (ET + RTCW on one PC, see [RTCW](#rtcw)); with `--multi`, `kill_obs_on_stop` closes only the OBS this agent launched |
@@ -966,6 +967,31 @@ iortcw based): same pipe protocol, so director, rotation, chat bridge,
 - Tested 2026-12-28 on Linux against a local iortcw server with a second
   client as player: start, spectator + limbo menu closed, director followed the
   player, `on_air` with name and team. Not yet on Windows/OBS.
+
+### TrueCombat:Elite (and a third camera on the same PC)
+
+TrueCombat:Elite (TC:E 0.49, mod folder `tcetest`) is an ET mod: its camera
+is the WolfTV ET client (1.7.1+ reports TC:E's kills and hides its spectator
+lines), with `"game": "et"`. Tested 2026-12-30 on Linux with a TC:E server
+(spectate, follow, chat, kills, demo segments, replay).
+
+- The agent closes every process named `et_exe_name` that is not one of its
+  own instances (stray ET). An ET agent and a TC:E agent on one PC would
+  therefore close each other's `wolftv.exe`: give the TC:E camera a **renamed
+  copy** of the client, e.g. `C:\Stream\TCE\WolfTV\wolftv-tce.exe`
+  (`"et_exe_name": "wolftv-tce.exe"`), with `etmain/` (pak0-2), `legacy/`
+  and TC:E's `tcetest/` next to it. The exe name is matched exactly, so the
+  agents never touch each other's game; the OBS audio capture can tell the
+  games apart by it too.
+- TC:E's game modules are 32-bit: use the Windows (Win32) or Linux i386 client.
+- Ports next to ET (8788, pipes 8790/8791) and RTCW (8789, 8890/8891), e.g.
+  `"listen": "0.0.0.0:8787"`, `"pipe_addr": "127.0.0.1:8990"`,
+  `"replay_pipe_addr": "127.0.0.1:8991"`, `"angle_pipe_base": 9000`,
+  a third portable OBS with `"obs_args": ["--multi", "--portable"]`,
+  `"obs_addr": "localhost:4457"`; `et_args` with its own `fs_homepath`,
+  `+set fs_game tcetest`, `+set cl_wtvPort 8990`, `+set cl_wtvTitle WolfTV-TCE`.
+- A Linux TC:E *server* needs the 32-bit `libstdc++.so.5` (Debian package
+  `libstdc++5`, i386) for TC:E's `qagame.mp.i386.so`.
 
 ## TV servers (ETLTV)
 
