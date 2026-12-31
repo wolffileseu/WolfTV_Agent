@@ -88,8 +88,15 @@ type instance struct {
 	angleServer   string // the server angleFails counts for
 	manualUntil   time.Time
 	lastAudioFix  time.Time
-	pending       map[int]chan []pipePlayer
-	reqID         int
+	pending       map[int]chan playersReply
+	// live only: the last players reply had slots_reliable false
+	slotsUnreliable bool
+	// live only: teams seen speclocked on this map (1 = axis, 2 = allies)
+	speclockSeen int
+	// live director: the last pick was sent as follow "<name>" (slots
+	// unreliable), so curTargetSlot is -1 but a target is set
+	followByName bool
+	reqID        int
 
 	// director
 	specSent      bool
@@ -504,6 +511,7 @@ func handleLog(w http.ResponseWriter, r *http.Request) {
 var plCache struct {
 	sync.Mutex
 	players    []pipePlayer
+	unreliable bool // the client's slots_reliable was false
 	pings      map[string]int
 	server     string
 	at         time.Time
@@ -521,7 +529,7 @@ func refreshPlayersCache() {
 		plCache.refreshing = false
 		plCache.Unlock()
 	}()
-	players, ok := queryPlayers(pipeTimeout())
+	players, reliable, ok := queryPlayersSlots(pipeTimeout())
 	if !ok {
 		return // keep the last good list; it ages out after playersMaxAge
 	}
@@ -537,6 +545,7 @@ func refreshPlayersCache() {
 	}
 	plCache.Lock()
 	plCache.players, plCache.pings, plCache.server, plCache.at = players, pings, server, time.Now()
+	plCache.unreliable = !reliable
 	plCache.Unlock()
 }
 
@@ -546,6 +555,7 @@ func handlePlayers(w http.ResponseWriter, r *http.Request) {
 	}
 	plCache.Lock()
 	players, pings, server, at := plCache.players, plCache.pings, plCache.server, plCache.at
+	unreliable := plCache.unreliable
 	if time.Since(at) > playersRefreshAfter && !plCache.refreshing {
 		plCache.refreshing = true
 		goGuarded("players-refresh", refreshPlayersCache)
@@ -570,12 +580,12 @@ func handlePlayers(w http.ResponseWriter, r *http.Request) {
 			"name_clean": cleanName(p.Name),
 			"team":       team,
 			"ping":       ping,
-			"bot":        hasPing && ping == 0,
+			"bot":        p.Bot || hasPing && ping == 0,
 			"current":    p.Slot == curSlot,
 		})
 	}
 	writeJSON(w, 200, map[string]any{"players": out, "server": server,
-		"age_ms": time.Since(at).Milliseconds()})
+		"age_ms": time.Since(at).Milliseconds(), "slots_reliable": !unreliable})
 }
 
 func handleFollow(w http.ResponseWriter, r *http.Request) {
@@ -589,11 +599,26 @@ func handleFollow(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": `body must be {"slot":N}`})
 		return
 	}
+	// slots_reliable false: the slot may be another player's -- follow the
+	// name the panel saw at that slot instead
+	byName := ""
+	plCache.Lock()
+	if plCache.unreliable {
+		for _, p := range plCache.players {
+			if p.Slot == *req.Slot {
+				byName = strings.ReplaceAll(p.Name, `"`, "")
+			}
+		}
+	}
+	plCache.Unlock()
 	st.mu.Lock()
 	ok := st.pipeUp
-	if anglesCount() > 1 {
+	switch {
+	case byName != "":
+		ok = programExecLocked(`follow "` + byName + `"`)
+	case anglesCount() > 1:
 		cameraFollowLocked(*req.Slot, "panel") // hard cut when an angle is on that player
-	} else {
+	default:
 		ok = st.pipeExecLocked(fmt.Sprintf("follow %d", *req.Slot))
 	}
 	if ok {

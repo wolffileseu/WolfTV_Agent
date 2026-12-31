@@ -180,11 +180,11 @@ within `http_handler_timeout_sec` (default 10 s) or return `503`; `/start`,
 | `/stop` | POST | stop ET and the stream (optionally kill OBS) |
 | `/status` | GET | ET / OBS / pipeline / audio / liveness status + telemetry |
 | `/system` | GET | CPU / RAM / GPU / disk / network throughput |
-| `/players` | GET | live roster (slot, team, ping, bot, current) |
+| `/players` | GET | live roster (slot, team, ping, bot, current) + `slots_reliable` (`false` when the client could not anchor the slot numbers; `/follow` then follows the name it listed at that slot) |
 | `/follow` | POST | point the camera at a player slot |
 | `/exec` | POST | send a console command to the live client |
 | `/flag?team=axis\|allies` | GET | the game's own team flag (`gfx/limbo/flag_*.tga` from `etmain/pak0.pk3` under `fs_basepath`, the folder of `et_path` or `fs_homepath`) as PNG -- the panel overlay's name bar; read from the player's own game data, never shipped with WolfTV |
-| `/events` | GET | live feed: kills, highlights, demo segments |
+| `/events` | GET | live feed: kills (a team kill is marked `team_kill` and never counts for a multikill highlight or the director's heat), highlights, demo segments |
 | `/scene` | GET/POST | read / switch the OBS program scene; without OBS the agent's own live / replay / standby picture |
 | `/stream/config` | GET/POST | stream quality: resolution, fps, bitrate, encoder, x264 preset, GPU rendering — applied live, kept in `stream.json` ([details](#stream-quality-and-gpu)) |
 | `/stream/hw` | GET | detected GPUs and usable encoders; `?refresh=1` tests again (a few seconds) |
@@ -240,6 +240,7 @@ command line.
 | `et_running`, `adopted`, `uptime_sec` | live ET process state (`adopted` = inherited across an agent restart) |
 | `server`, `watchdog`, `pipeline`, `telemetry`, `following`, `client_version` | what the live instance is doing; `following` is the name of the player on air (with camera angles: the angle on air's player, empty in free cam); `telemetry.following` is the client's raw report (often the slot number given to `follow`) |
 | `on_air_slot`, `on_air` | the slot the camera on air shows (`-1` = free cam) and, from the player list (refreshed every 5 s in the background), `on_air` = `{slot, name, name_clean, team}` with `team` `axis`/`allies` -- the panel overlay's name bar; missing in free cam or while the list is unknown. The agent's own ffmpeg overlay writes `Following: <name> (Axis)` |
+| `telemetry.speclock`, `telemetry.limbo` | from WolfTV clients newer than 1.7.3 / RTCW 1.0.3: `speclock` = teams locked from spectators while the camera is in free cam (bitmask, 1 = axis, 2 = allies; only when > 0); `limbo` = the followed player is in limbo, so the picture shows a teammate |
 | `audio` | `{monitor, level, silent_sec, ok, default_device, device_ok}` |
 | `obs_up`, `streaming`, `obs_checked_sec` | OBS state from the background poller and its age |
 | `obs_enabled` | `false` when the agent runs without OBS |
@@ -266,7 +267,7 @@ most important keys:
 |---|---|---|
 | `listen` | `0.0.0.0:8788` | HTTP address |
 | `token` | — | bearer token, ≥ 16 chars (use 32+) |
-| `et_path`, `et_exe_name`, `et_args` | — / `wolftv.exe` | ET binary and launch args; pin every cvar the live instance depends on in `et_args` |
+| `et_path`, `et_exe_name`, `et_args` | — / `wolftv.exe` | ET binary and launch args; pin every cvar the live instance depends on in `et_args`. New templates (game `et`) also set `b_backupcvars 0` (ETPro stops writing a new `etpro/cvar_backup<N>.cfg` whenever its `sv_cvar` check corrects a cvar), `snaps 40` and `rate 90000` (every snapshot the server sends; it clamps them to its own `sv_fps` / `sv_maxRate`). An existing `config.json` is not rewritten: add them yourself; camera angles and the replay instance get them whenever `et_args` lacks them |
 | `game` | `et` | `et` = WolfTV ET client (also for ET mods like TrueCombat:Elite), `rtcw` = WolfTV RTCW client — see [RTCW](#rtcw) |
 | `resolution` | — | `480p` / `540p` / `720p` / `900p` / `1080p` / `1440p` / `2160p`, see below; the panel overrides it |
 | `obs_addr`, `obs_password`, `obs_path` | `localhost:4455` | obs-websocket; `obs_path` lets the agent launch OBS |
@@ -627,6 +628,14 @@ So: **720p works on 4 vCPU, 1080p does not** without a GPU. A VPS vCPU is
 often slower than a desktop core — expect a little less. For 1080p give the
 box a GPU (an iGPU is enough) — see [Stream quality and GPU](#stream-quality-and-gpu).
 
+Setup caps ET at `com_maxfps 30`. A server can raise that: mods enforce
+`sv_cvar` / forcecvar ranges on every client (ET:Legacy's default configs
+`com_maxfps IN 40 125`, silEnT's `default.cfg` `IN 43 125`), and the mod
+sets the value back each frame. On such a server the camera renders 40–43
+fps and costs about 40 % more CPU; the stream itself stays at `stream_fps`
+(ffmpeg `-r`). Nothing in WolfTV can refuse that -- on a CPU-only box pick
+servers that leave `com_maxfps` alone, or give it more cores.
+
 ### Streaming without OBS — keys
 
 | key | default | |
@@ -924,6 +933,26 @@ applied live.
   kicking the live camera every minute. Log line and Discord alert
   `angles-blocked`; `GET /angles` shows it in `note`. An agent restart clears
   it.
+- **Connections per IP:** many mods refuse more clients from one IP than they
+  allow: N!tmod 3 by default (`ip_max_clients`, "Only 3 connections per IP are
+  allowed on this server!"), NoQuarter 3 (`ip_max_clients`), ETrun 3, ETPub /
+  etmod 4 (`g_maxConnsPerIP`, "Too many connections from your IP."), silEnT
+  the same check. Every camera counts, and so does anyone else playing from
+  the stream PC's address. **Live + 2 angles (3 cameras) is the safe
+  default.** When the disconnect reason an angle reports is such a refusal,
+  that angle (only that one) stays off on that server for 6 hours instead of
+  retrying; log line and Discord alert `angles-blocked`. An agent restart
+  clears it. The block needs the refusal text in the angle's disconnect
+  reason: WolfTV clients up to 1.7.3 / RTCW 1.0.3 send an empty reason when a
+  server refuses the connect, so with them a refused angle keeps retrying.
+- The director and the angles leave out players of a team the server locks
+  from spectators (`speclock`, reported by WolfTV clients newer than 1.7.3 /
+  RTCW 1.0.3 while the camera is in free cam) until the map changes or the
+  camera changes server (a team unlocked mid-map stays out until then; the
+  heat-spike early cut skips a leader of a locked team), prefer humans over
+  bots (`"bot":true` in the client's player list) without excluding bots, and
+  never follow by slot number while the client reports `slots_reliable:false`
+  (the director follows the player's name then, the angles hold).
 - Only angle 1 has sound and records demos. Angles never write chat or
   events. Every angle takes a player slot on the server and costs about as
   much CPU/GPU as the live ET.
@@ -1378,6 +1407,14 @@ full queue answers `429`. Text is sanitised before it reaches the client's
 command buffer — `"` → `'`, `;` → `,`, `\` → `/`, `%` and control
 characters dropped — so a viewer can never run a console command. Lines the
 camera itself said come back with `self` and are not echoed.
+
+**Private messages** (`/m`, `/pm`, `/tell`, ... to the camera, or one it only
+sees) arrive with `"private":true` from WolfTV clients newer than 1.7.3 / RTCW 1.0.3: the
+agent drops them -- never in the panel chat, never on Twitch -- and logs only
+`chat: private message dropped`. **TV servers:** a viewer's line on an
+ET:Legacy TV server (`^1TV^7: name^7: text`) comes with `"tv":true`; the
+agent shows it under the viewer's name (`tv: true` in `GET /chat`), not under
+a game player's.
 
 **Posting into Twitch chat** uses the agent's Twitch token (see
 [Twitch integration](#twitch-integration)) and needs the scopes

@@ -24,6 +24,7 @@ type ActionEvent struct {
 	Weapon       string `json:"weapon,omitempty"`
 	Text         string `json:"text,omitempty"`
 	AttackerSlot int    `json:"attacker_slot,omitempty"` // absolute client num, -1 if none
+	TeamKill     bool   `json:"team_kill,omitempty"`     // kill: attacker and victim on the same team
 	Server       string `json:"server,omitempty"`
 	Map          string `json:"map,omitempty"`
 	// Camera context captured when the event landed: who the live instance was
@@ -120,8 +121,10 @@ func (f *eventFeed) addAction(a ActionEvent) {
 	a.Seq = f.seq
 	a.Recv = time.Now().UnixMilli()
 
-	// multikill detection on kills with a known human-ish attacker
-	if a.Kind == "kill" && a.Attacker != "" {
+	// multikill detection on kills with a known human-ish attacker. A team
+	// kill stays in the feed (marked team_kill) but is no highlight and adds
+	// no heat: the director must not chase a player for killing teammates.
+	if a.Kind == "kill" && a.Attacker != "" && !a.TeamKill {
 		key := strings.ToLower(cleanName(a.Attacker))
 		kt := f.kills[key]
 		if kt == nil {
@@ -226,7 +229,7 @@ func (f *eventFeed) recentKills(now int64, windowMs int64) []killSample {
 	defer f.mu.Unlock()
 	var out []killSample
 	for _, e := range f.events {
-		if e.Kind != "kill" || e.AttackerSlot < 0 {
+		if e.Kind != "kill" || e.AttackerSlot < 0 || e.TeamKill {
 			continue
 		}
 		if now-e.Recv > windowMs {

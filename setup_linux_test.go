@@ -16,7 +16,8 @@ import (
 // rendering) unless com_recommendedSet is 1.
 func TestHeadlessArgsKeepLowSettings(t *testing.T) {
 	a := strings.Join(headlessETArgs("/opt/wolftv/home", 30), " ")
-	for _, want := range []string{"+set com_recommendedSet 1", "+set com_maxfps 30", "+set r_picmip 2", "+set s_initsound 0", "+set cl_wtvPort 8790"} {
+	for _, want := range []string{"+set com_recommendedSet 1", "+set com_maxfps 30", "+set r_picmip 2", "+set s_initsound 0", "+set cl_wtvPort 8790",
+		"+set b_backupcvars 0", "+set snaps 40", "+set rate 90000"} {
 		if !strings.Contains(a, want) {
 			t.Errorf("missing %q in %s", want, a)
 		}

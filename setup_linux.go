@@ -614,7 +614,9 @@ func headlessETArgs(home string, fps int) []string {
 		// there. Not 0,0: ET treats the display origin as "undefined" and centres.
 		"+set", "r_windowLocation", "0,1,1", "+set", "r_centerWindow", "0",
 		// ET:Legacy runs preset_high.cfg on its very first start unless this is set
-		"+set", "com_recommendedSet", "1"}
+		"+set", "com_recommendedSet", "1",
+		// ETPro writes no cvar backup files; full snapshot rate (game.go etCameraCvars)
+		"+set", "b_backupcvars", "0", "+set", "snaps", "40", "+set", "rate", "90000"}
 	for _, kv := range [][2]string{{"r_picmip", "2"}, {"r_texturebits", "16"}, {"r_ext_texture_filter_anisotropic", "0"},
 		{"r_textureMode", "GL_NEAREST_MIPMAP_NEAREST"}, {"cg_shadows", "0"}, {"r_dynamiclight", "0"}, {"r_flares", "0"},
 		{"r_ext_multisample", "0"}, {"r_lodbias", "2"}} {

@@ -326,10 +326,34 @@ func (e errStr) Error() string { return string(e) }
 
 func resetDirectorLocked() {
 	st.curTargetSlot = -1
+	st.followByName = false
+	st.speclockSeen = 0 // new server or map: the client reports the lock again
 	st.specSent = false
 	st.activeSince = time.Time{}
 	st.nextSwitch = time.Time{}
 	st.curTarget = ""
+}
+
+// speclockedSlotLocked reports whether slot may belong to a team the live
+// camera saw speclocked on this map: true when such a lock is active and the
+// slot's team is locked or unknown (no fresh /players cache of this server).
+// Caller holds st.mu; plCache is never held while st.mu is taken.
+func speclockedSlotLocked(slot int) bool {
+	locked := st.speclockSeen
+	if locked == 0 {
+		return false
+	}
+	plCache.Lock()
+	defer plCache.Unlock()
+	if plCache.server != st.currentServer || plCache.unreliable || time.Since(plCache.at) > playersMaxAge {
+		return true
+	}
+	for _, p := range plCache.players {
+		if p.Slot == slot {
+			return p.Team != 1 && p.Team != 2 || locked&p.Team != 0
+		}
+	}
+	return true
 }
 
 func scheduleNextLocked() {
@@ -384,7 +408,7 @@ func directorLoop() {
 		// a target (map change, target left, speclock...) -> re-pick soon.
 		// Suppressed during a manual hold so a followed player's death/
 		// respawn free-cam doesn't bounce the camera away.
-		if fs := programFollowSlotLocked(); fs != nil && st.curTargetSlot >= 0 &&
+		if fs := programFollowSlotLocked(); fs != nil && (st.curTargetSlot >= 0 || st.followByName) &&
 			time.Now().After(st.manualUntil) {
 			if *fs < 0 {
 				if st.freeSince.IsZero() {
@@ -408,7 +432,10 @@ func directorLoop() {
 			feed.heatBySlot(time.Now().UnixMilli(), dc.HeatWindowSec, dc.HeatHalfLifeSec)); leader >= 0 &&
 			leader != st.curTargetSlot && top >= heatSpikeFloor && top >= dc.HeatSpikeFactor*second &&
 			time.Since(st.lastSwitch) >= spikeMinIntervalSec*time.Second &&
-			time.Now().After(st.manualUntil) {
+			time.Now().After(st.manualUntil) &&
+			// heat is by slot: no early cut on shifted slots or towards a
+			// hot player the speclock keeps out of the pick
+			!st.slotsUnreliable && !speclockedSlotLocked(leader) {
 			if st.nextSwitch.After(time.Now()) {
 				log.Printf("director: heat spike slot %d (%.2f vs %.2f) -> early switch", leader, top, second)
 			}
@@ -423,6 +450,7 @@ func directorLoop() {
 		server := st.currentServer
 		current := st.curTarget
 		curSlot := st.curTargetSlot
+		locked := st.speclockSeen
 		st.mu.Unlock()
 
 		// fresh heat for the pick itself (the demo camera should already be on
@@ -430,20 +458,32 @@ func directorLoop() {
 		heat := feed.heatBySlot(time.Now().UnixMilli(), dc.HeatWindowSec, dc.HeatHalfLifeSec)
 
 		// preferred: exact player/team info straight from the client
-		if players, qok := queryPlayers(pipeTimeout()); qok {
-			slot, raw, name, ping, found := pickFromQuery(players, cfg.WatchName, curSlot, server, heat)
+		if players, reliable, qok := queryPlayersSlots(pipeTimeout()); qok {
+			slot, raw, name, ping, found := pickFromQuery(players, cfg.WatchName, curSlot, server, heat, locked)
 			st.mu.Lock()
-			if found {
+			switch {
+			case found && reliable:
 				st.curTarget = name
 				st.curTargetSlot = slot
+				st.followByName = false
 				st.lastSwitch = time.Now()
 				// silEnT (and most mods) match "follow <slot>", NOT the name.
 				// Slots are reliable since the client-side off-by-N fix.
 				// With camera angles this is a hard cut (angles.go).
 				cameraFollowLocked(slot, "director")
 				log.Printf("director: follow slot %d %q (ping %d, heat %.2f)", slot, name, ping, heat[slot])
-				_ = raw
-			} else {
+			case found:
+				// slots_reliable false: the slot may be another player's.
+				// Follow by name instead (ET 2.60 Cmd_Follow_f resolves a
+				// name with ClientNumberFromString, enemy_territory_gpl
+				// src/game/g_cmds.c L1246ff); no angle cut by slot.
+				st.curTarget = name
+				st.curTargetSlot = -1
+				st.followByName = true // keeps the free-cam re-pick running
+				st.lastSwitch = time.Now()
+				programExecLocked(`follow "` + strings.ReplaceAll(raw, `"`, "") + `"`)
+				log.Printf("director: follow %q by name (client slots unreliable, ping %d)", name, ping)
+			default:
 				log.Println("director: nobody playing (specs only) -> free cam")
 			}
 			scheduleNextLocked()
@@ -739,17 +779,18 @@ func pickByHeat(cands []pipePlayer, heat map[int]float64, humanBySlot map[int]bo
 	return cands[best], true
 }
 
-/* pickFromQuery selects a follow target from the client-provided player list:
- * only teams 1/2 (never spectators), never ourselves. The choice is weighted by
- * heat (recent-kill activity) so the camera sits on whoever is most likely to
- * make the next highlight; humans are preferred only as a tiebreaker. When
- * nobody is hot (e.g. the opening of a map) it falls back to the previous
- * human-preferred random pick, which spreads the camera around. */
-func pickFromQuery(players []pipePlayer, self string, curSlot int, serverAddr string, heat map[int]float64) (int, string, string, int, bool) {
+// followCandidates: the players the camera may follow -- teams 1/2 only
+// (never spectators), never ourselves, and nobody on a team that is locked
+// from spectators (locked: 1 = axis, 2 = allies; a follow there is refused
+// and a free spectator sees a black screen). Pure (tested).
+func followCandidates(players []pipePlayer, self string, locked int) []pipePlayer {
 	selfC := strings.ToLower(cleanName(self))
 	var cands []pipePlayer
 	for _, p := range players {
 		if p.Team != 1 && p.Team != 2 {
+			continue
+		}
+		if locked&p.Team != 0 { // team 1 = bit 1, team 2 = bit 2
 			continue
 		}
 		if strings.ToLower(cleanName(p.Name)) == selfC {
@@ -757,6 +798,51 @@ func pickFromQuery(players []pipePlayer, self string, curSlot int, serverAddr st
 		}
 		cands = append(cands, p)
 	}
+	return cands
+}
+
+// humanSlots marks the candidates that are human. A client that reports bots
+// ("bot":true) decides it; otherwise a getstatus ping > 0 means human (bots
+// show ping 0). Bots are only ranked lower, never excluded: on a bot-only
+// server they are all the action there is. Pure (tested).
+func humanSlots(cands []pipePlayer, pings map[string]int) map[int]bool {
+	botInfo := false
+	for _, p := range cands {
+		if p.Bot {
+			botInfo = true
+			break
+		}
+	}
+	out := map[int]bool{}
+	for _, p := range cands {
+		if !p.Bot && (botInfo || pings[strings.ToLower(cleanName(p.Name))] > 0) {
+			out[p.Slot] = true
+		}
+	}
+	return out
+}
+
+// speclockTeams renders a speclock mask for the log.
+func speclockTeams(mask int) string {
+	switch mask & 3 {
+	case 1:
+		return "axis"
+	case 2:
+		return "allies"
+	case 3:
+		return "axis+allies"
+	}
+	return "none"
+}
+
+/* pickFromQuery selects a follow target from the client-provided player list
+ * (followCandidates). The choice is weighted by heat (recent-kill activity) so
+ * the camera sits on whoever is most likely to make the next highlight; humans
+ * are preferred only as a tiebreaker. When nobody is hot (e.g. the opening of
+ * a map) it falls back to the previous human-preferred random pick, which
+ * spreads the camera around. */
+func pickFromQuery(players []pipePlayer, self string, curSlot int, serverAddr string, heat map[int]float64, locked int) (int, string, string, int, bool) {
+	cands := followCandidates(players, self, locked)
 	if len(cands) == 0 {
 		return 0, "", "", 0, false
 	}
@@ -766,12 +852,7 @@ func pickFromQuery(players []pipePlayer, self string, curSlot int, serverAddr st
 			pings[strings.ToLower(cleanName(p.Name))] = p.Ping
 		}
 	}
-	humanBySlot := map[int]bool{}
-	for _, p := range cands {
-		if pings[strings.ToLower(cleanName(p.Name))] > 0 {
-			humanBySlot[p.Slot] = true
-		}
-	}
+	humanBySlot := humanSlots(cands, pings)
 
 	var pick pipePlayer
 	if _, top, _ := leaderByHeat(heatForCands(heat, cands)); top > 0 {

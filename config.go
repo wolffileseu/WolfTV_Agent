@@ -221,7 +221,10 @@ const defaultConfig = `{
     "+set", "s_volume", "0.5",
     "+set", "name", "^7Wolf^1TV ^8Bot",
     "+set", "cl_wtvPort", "8790",
-    "+set", "cl_wtvTitle", "WolfTV-1"
+    "+set", "cl_wtvTitle", "WolfTV-1",
+    "+set", "b_backupcvars", "0",
+    "+set", "snaps", "40",
+    "+set", "rate", "90000"
   ],
 
   "obs_path": "C:\\Program Files\\obs-studio\\bin\\64bit\\obs64.exe",
@@ -294,7 +297,10 @@ const defaultConfigLinux = `{
     "+set", "s_volume", "0.5",
     "+set", "name", "^7Wolf^1TV ^8Bot",
     "+set", "cl_wtvPort", "8790",
-    "+set", "cl_wtvTitle", "WolfTV-1"
+    "+set", "cl_wtvTitle", "WolfTV-1",
+    "+set", "b_backupcvars", "0",
+    "+set", "snaps", "40",
+    "+set", "rate", "90000"
   ],
   "resolution": "1080p",
 

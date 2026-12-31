@@ -24,12 +24,30 @@ type Telemetry struct {
 
 	// real follow state from the engine snapshot (nil = client too old)
 	FollowSlot *int `json:"following_slot,omitempty"`
+
+	// Speclock: bitmask of the teams locked from spectators (1 = axis,
+	// 2 = allies) while the camera is in free cam; the client sends it only
+	// when > 0. Limbo: the followed player is in limbo, so the picture shows
+	// a teammate (following_slot != the target is then no failed follow).
+	Speclock int  `json:"speclock,omitempty"`
+	Limbo    bool `json:"limbo,omitempty"`
 }
 
 type pipePlayer struct {
 	Slot int    `json:"slot"`
 	Name string `json:"name"`
 	Team int    `json:"team"` // 1=axis 2=allies 3=spectator
+	// Bot: the player's configstring carries the "skill" key (bots only).
+	// Absent on old clients and for humans.
+	Bot bool `json:"bot,omitempty"`
+}
+
+// playersReply is the answer to a players query. reliable is false when the
+// client could not anchor the slot numbers (they may be shifted); old clients
+// do not send the field and count as reliable.
+type playersReply struct {
+	players  []pipePlayer
+	reliable bool
 }
 
 type pipeMsg struct {
@@ -54,7 +72,15 @@ type pipeMsg struct {
 	Name     string `json:"name,omitempty"` // chat: sender's raw name
 	Team     bool   `json:"team,omitempty"` // chat: team chat
 	Self     bool   `json:"self,omitempty"` // chat: said by this client
-	File     string `json:"file,omitempty"`
+	// chat: a whisper / private message (never public), and a viewer line
+	// from an ET:Legacy TV server (client -1, name taken from the text)
+	Private bool `json:"private,omitempty"`
+	TV      bool `json:"tv,omitempty"`
+	// kill: attacker and victim are on the same team
+	TeamKill bool `json:"team_kill,omitempty"`
+	// reply: false when the slot numbers may be shifted (nil = old client)
+	SlotsReliable *bool  `json:"slots_reliable,omitempty"`
+	File          string `json:"file,omitempty"`
 	// absolute client numbers the client resolves for kills; nil for events
 	// (selfkill omits attacker_slot) that carry no such slot.
 	AttackerSlot *int `json:"attacker_slot,omitempty"`
@@ -401,8 +427,8 @@ func (in *instance) handlePipeLine(line []byte) {
 			feed.addAction(ActionEvent{
 				Kind: m.Kind, SvTime: m.SvTime, Attacker: m.Attacker,
 				Victim: m.Victim, Weapon: m.Weapon, Text: m.Text,
-				AttackerSlot: aslot,
-				Followed:     in.curTarget, FollowedSlot: in.curTargetSlot,
+				AttackerSlot: aslot, TeamKill: m.TeamKill,
+				Followed: in.curTarget, FollowedSlot: in.curTargetSlot,
 				Server: in.currentServer, Map: in.tele.Map,
 			})
 		}
@@ -410,7 +436,8 @@ func (in *instance) handlePipeLine(line []byte) {
 		// game chat (WolfTV client 1.4.0+): only the live, directed
 		// instance -- the replay instance plays old demos.
 		if in.feedEvents {
-			onGameChatLocked(m.Text, m.Name, m.Team, m.Self, in.currentServer)
+			onGameChatLocked(gameChat{raw: m.Text, name: m.Name, team: m.Team, self: m.Self,
+				private: m.Private, tv: m.TV}, in.currentServer)
 		}
 	case "evscan":
 		// diagnostic: raw entity-event scan (cl_wtvEventScan 1).
@@ -462,8 +489,12 @@ func (in *instance) handlePipeLine(line []byte) {
 	case "reply":
 		if ch, ok := in.pending[m.Id]; ok {
 			delete(in.pending, m.Id)
+			reliable := m.SlotsReliable == nil || *m.SlotsReliable
+			if in == st {
+				in.slotsUnreliable = !reliable
+			}
 			select {
-			case ch <- m.Players:
+			case ch <- playersReply{m.Players, reliable}:
 			default:
 			}
 		}
@@ -479,6 +510,7 @@ func (in *instance) handlePipeLine(line []byte) {
 		// so it re-specs and re-follows within seconds
 		if m.Ev == "mapchange" ||
 			(m.Map != "" && in.tele.Map != "" && m.Map != in.tele.Map) {
+			in.speclockSeen = 0 // speclock is per map
 			if in.directs {
 				resetDirectorLocked()
 				log.Println("pipeline: map change ->", m.Map, "(director reset)")
@@ -507,10 +539,29 @@ func (in *instance) handlePipeLine(line []byte) {
 		if m.FPS > 0 {
 			in.tele.FPS = m.FPS
 		}
+		if m.Ev == "status" || m.Ev == "state" {
+			// both are only sent when set: a status line without them clears them
+			in.tele.Speclock, in.tele.Limbo = m.Speclock, m.Limbo
+			if m.Speclock > 0 && m.Speclock&^in.speclockSeen != 0 {
+				log.Printf("pipeline[%s]: speclock %s -- leaving that team out of the pick until the map changes",
+					in.name, speclockTeams(m.Speclock))
+				if in.directs {
+					in.nextSwitch = time.Now() // free cam on a black screen: re-pick now
+				}
+			}
+			in.speclockSeen |= m.Speclock & 3
+		}
 		in.tele.Percent = m.Percent
 		if m.Ev == "disconnect" || m.State == "disconnected" {
+			in.speclockSeen = 0
 			in.tele.State = "disconnected"
-			in.tele.Reason = m.Reason
+			// keep the first reason: a drop sends "Server Disconnected -
+			// <reason>" and then a second disconnect with "" from
+			// CL_Disconnect, which must not wipe it before the angle
+			// loop reads it (per-IP refusal, angles.go)
+			if m.Reason != "" || !wasDisconnected {
+				in.tele.Reason = m.Reason
+			}
 			if !wasDisconnected {
 				in.discSince = time.Now() // start timer on TRANSITION only
 				// A genuine drop is an explicit disconnect event or a
@@ -548,16 +599,23 @@ func (in *instance) handlePipeLine(line []byte) {
 // map load; a real hang is caught by the reader's silence limit / the write
 // deadline.
 func queryPlayers(timeout time.Duration) ([]pipePlayer, bool) {
+	pl, _, ok := queryPlayersSlots(timeout)
+	return pl, ok
+}
+
+// queryPlayersSlots is queryPlayers plus the client's slots_reliable: with
+// false, a slot number may point at the wrong player -- follow by name then.
+func queryPlayersSlots(timeout time.Duration) ([]pipePlayer, bool, bool) {
 	st.mu.Lock()
 	if !st.pipeUp || st.pipe == nil || !st.pipeCaps["query"] {
 		st.mu.Unlock()
-		return nil, false
+		return nil, false, false
 	}
 	st.reqID++
 	id := st.reqID
-	ch := make(chan []pipePlayer, 1)
+	ch := make(chan playersReply, 1)
 	if st.pending == nil {
-		st.pending = map[int]chan []pipePlayer{}
+		st.pending = map[int]chan playersReply{}
 	}
 	st.pending[id] = ch
 	pc := st.pipe
@@ -570,16 +628,16 @@ func queryPlayers(timeout time.Duration) ([]pipePlayer, bool) {
 	}
 	if !pc.send(pipeMsg{Cmd: "query", Id: id, What: "players"}) {
 		drop()
-		return nil, false
+		return nil, false, false
 	}
 	t := time.NewTimer(timeout)
 	defer t.Stop()
 	select {
-	case pl := <-ch:
-		return pl, true
+	case r := <-ch:
+		return r.players, r.reliable, true
 	case <-t.C:
 		drop()
-		return nil, false
+		return nil, false, false
 	}
 }
 

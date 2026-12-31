@@ -234,6 +234,7 @@ type ChatMsg struct {
 	Server string `json:"server,omitempty"`
 	Badge  string `json:"badge,omitempty"` // twitch: broadcaster|mod|vip|sub
 	ToET   bool   `json:"to_et,omitempty"` // web/twitch line that was said into the game
+	TV     bool   `json:"tv,omitempty"`    // et: a viewer on an ET:Legacy TV server
 }
 
 const chatRingLen = 300
@@ -452,24 +453,52 @@ func sayLoop() {
 
 /* --------------------------- game chat events ----------------------------- */
 
+// gameChat is one {"ev":"chat"} line from the client.
+type gameChat struct {
+	raw, name           string
+	team, self, private bool
+	tv                  bool // viewer line from an ET:Legacy TV server
+}
+
 // onGameChat handles {"ev":"chat"} from the live instance. Caller holds st.mu.
-func onGameChatLocked(raw, name string, team, self bool, server string) {
-	if self { // our own say echoed back: already in the ring as web/twitch
-		// logged: what the server made of it (a second echo or changed text
-		// shows a server-side relay or filter)
-		log.Printf("chat: game echoed our say (team %v): %q", team, raw)
+func onGameChatLocked(c gameChat, server string) {
+	if c.private {
+		// a whisper (to the camera, or one it merely sees): never public --
+		// not into the web chat ring, never to Twitch. The text is not logged.
+		log.Printf("chat: private message dropped (not shown, not forwarded)")
 		return
 	}
-	n, text := splitChatLine(raw, name)
+	if c.self { // our own say echoed back: already in the ring as web/twitch
+		// logged: what the server made of it (a second echo or changed text
+		// shows a server-side relay or filter)
+		log.Printf("chat: game echoed our say (team %v): %q", c.team, c.raw)
+		return
+	}
+	raw := c.raw
+	if c.tv {
+		raw = stripTVPrefix(raw)
+	}
+	n, text := splitChatLine(raw, c.name)
 	if text == "" {
 		return
 	}
-	chat.add(ChatMsg{Source: "et", Name: n, Text: text, Team: team, Server: server})
-	if c := ccfg.get(); !team && c.ETToTwitch {
-		if line, ok := twitchLineForGameChat(n, text, c.ETServerToTwitch); ok {
+	chat.add(ChatMsg{Source: "et", Name: n, Text: text, Team: c.team, Server: server, TV: c.tv})
+	if cc := ccfg.get(); !c.team && cc.ETToTwitch {
+		if line, ok := twitchLineForGameChat(n, text, cc.ETServerToTwitch); ok {
 			chatTwitchPost(line)
 		}
 	}
+}
+
+// stripTVPrefix drops the "^1TV^7: " an ET:Legacy TV server puts in front of
+// a viewer's line (etlegacy src/tvgame/tvg_cmds.c TVG_SayTo, "%c%cTV%c%c: "),
+// so the rest splits like a game line ("^7name^7: ^2text"). Pure (tested).
+func stripTVPrefix(raw string) string {
+	i := strings.Index(raw, ": ")
+	if i < 0 || !strings.EqualFold(strings.TrimSpace(cleanName(raw[:i])), "TV") {
+		return raw
+	}
+	return raw[i+2:]
 }
 
 // splitUnnamedChat: a chat line without a sender slot. Players' lines carry

@@ -322,6 +322,7 @@ func angleName(k int) string {
 func buildAngleArgs(k int, server, password string, at image.Point, placeWindow bool) []string {
 	out := withResolution(cfg.EtArgs, cfg.Resolution)
 	out = stripArg(out, "+connect")
+	out = withETCameraCvars(out) // also for et_args written before they were in the templates
 	// Servers refuse a second client with the same identity: ET:Legacy by the
 	// etkey, mods like silEnT ("duplicate guid") and N!tmod ("Duplicate
 	// NGUID") by their own key files in the homepath's mod folder (mods may
@@ -699,11 +700,58 @@ type angleGuardT struct {
 	lastStart   time.Time // an angle started on server
 	strikes     int
 	blocked     map[string]time.Time // server -> until
+	ipBlocked   map[string]time.Time // "server#k" -> until: angle k refused by a per-IP limit
 	liveActive  bool
 	activeSince time.Time
 }
 
-var angleGuard = angleGuardT{blocked: map[string]time.Time{}}
+var angleGuard = angleGuardT{blocked: map[string]time.Time{}, ipBlocked: map[string]time.Time{}}
+
+// ipLimitRefusal: a server refused a client because this PC's IP already has
+// as many connections as the mod allows. Texts:
+//   - "Too many connections from your IP." -- ETPub/etmod/ETrun/silEnT
+//     ClientConnect, g_maxConnsPerIP (etmod src/game/g_client.c L2650ff,
+//     etpub src/game/g_client.c L2400-2414; ETrun default 3,
+//     docs/server_cvars.md);
+//   - "Only %d connection%s per IP %s allowed on this server!" -- N!tmod
+//     IsFakepConnection, ip_max_clients (<= 0 counts as 3; N!tmod 2.3.5
+//     qagame IsFakepConnection), and NoQuarter (trunk/src/game/g_client.c
+//     L2041-2150).
+//
+// Pure (tested).
+func ipLimitRefusal(reason string) bool {
+	r := strings.ToLower(cleanName(reason))
+	return strings.Contains(r, "too many connections from your ip") ||
+		strings.Contains(r, "per ip") && strings.Contains(r, "allowed on this server")
+}
+
+// blockAngleIP keeps angle k off server for angleBlockFor after a per-IP
+// refusal. It returns the alert text the first time (empty while blocked).
+func (g *angleGuardT) blockAngleIP(server string, k int, now time.Time) string {
+	g.Lock()
+	defer g.Unlock()
+	key := fmt.Sprintf("%s#%d", server, k)
+	if until, ok := g.ipBlocked[key]; ok && now.Before(until) {
+		return ""
+	}
+	g.ipBlocked[key] = now.Add(angleBlockFor)
+	return fmt.Sprintf("camera angle %d was refused by %s: too many connections from this PC's IP -- "+
+		"angle %d stays off on that server for %v (N!tmod and ETrun allow 3 per IP by default: live + 2 angles)",
+		k, server, k, angleBlockFor)
+}
+
+// angleIPBlocked: angle k is kept off server by blockAngleIP.
+func angleIPBlocked(server string, k int, now time.Time) bool {
+	angleGuard.Lock()
+	defer angleGuard.Unlock()
+	key := fmt.Sprintf("%s#%d", server, k)
+	until, ok := angleGuard.ipBlocked[key]
+	if ok && !now.Before(until) {
+		delete(angleGuard.ipBlocked, key)
+		return false
+	}
+	return ok
+}
 
 func (g *angleGuardT) blockedLocked(server string, now time.Time) bool {
 	until, ok := g.blocked[server]
@@ -806,6 +854,7 @@ func angleLoop() {
 		placeWindow := !obsOn() && screenSupported
 		for i, in := range angleInstances() {
 			k := i + 2
+			want := want && !angleIPBlocked(server, k, time.Now())
 			in.mu.Lock()
 			running := in.runningLocked()
 			switch {
@@ -879,6 +928,18 @@ func angleLoop() {
 					}
 				} else {
 					in.specSent, in.activeSince = false, time.Time{}
+					// refused by a per-IP connection limit: retrying only
+					// makes the server log "DoS" lines -- this angle stays off
+					if in.tele.State == "disconnected" && ipLimitRefusal(in.tele.Reason) {
+						if msg := angleGuard.blockAngleIP(server, k, time.Now()); msg != "" {
+							log.Println("angles: " + msg)
+							alertEvent("angles-blocked", msg)
+						}
+						in.desired = false
+						in.freeSince = time.Time{}
+						in.kill()
+						break
+					}
 					// dropped by the server (kick, refused, map change gone wrong): start again
 					if in.tele.State == "disconnected" {
 						if in.freeSince.IsZero() {
@@ -1000,19 +1061,16 @@ func resizeAngles(n int) {
 // prepAngles keeps the angles that are off air on the hottest players the
 // program angle is not on, and handles the automatic picture in picture.
 func prepAngles(c anglesConfig) {
-	players, ok := queryPlayers(pipeTimeout())
-	if !ok {
-		return
+	players, reliable, ok := queryPlayersSlots(pipeTimeout())
+	if !ok || !reliable {
+		return // slots_reliable false: a "follow <slot>" may hit the wrong player
 	}
 	dc := dcfg.get()
 	heat := feed.heatBySlot(time.Now().UnixMilli(), dc.HeatWindowSec, dc.HeatHalfLifeSec)
-	self := strings.ToLower(cleanName(cfg.WatchName))
-	var cands []pipePlayer
-	for _, p := range players {
-		if (p.Team == 1 || p.Team == 2) && strings.ToLower(cleanName(p.Name)) != self {
-			cands = append(cands, p)
-		}
-	}
+	st.mu.Lock()
+	locked := st.speclockSeen
+	st.mu.Unlock()
+	cands := followCandidates(players, cfg.WatchName, locked)
 	names := map[int]string{}
 	for _, p := range players {
 		names[p.Slot] = cleanName(p.Name)
@@ -1023,7 +1081,13 @@ func prepAngles(c anglesConfig) {
 	if len(cands) == 0 {
 		return
 	}
-	sort.SliceStable(cands, func(i, j int) bool { return heat[cands[i].Slot] > heat[cands[j].Slot] })
+	// hottest first; on equal heat a human before a bot
+	sort.SliceStable(cands, func(i, j int) bool {
+		if hi, hj := heat[cands[i].Slot], heat[cands[j].Slot]; hi != hj {
+			return hi > hj
+		}
+		return !cands[i].Bot && cands[j].Bot
+	})
 	prog, pip, _, _ := angleView()
 	snaps := snapAngles(false)
 	covered := map[int]bool{}
