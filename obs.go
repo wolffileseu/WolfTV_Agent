@@ -151,7 +151,7 @@ func ensureOBS() (*goobs.Client, error) {
 		if c, err := obsAwait(obsWait); err == nil {
 			return c, nil
 		}
-		return nil, fmt.Errorf("OBS runs (pid %d) but its websocket %s does not answer: in that OBS check Tools -> WebSocket Server Settings (enabled, port, password = obs_addr / obs_password); a second OBS was not started", pid, cfg.ObsAddr)
+		return nil, fmt.Errorf("OBS runs (pid %d) but its websocket %s does not answer: in that OBS check Tools -> WebSocket Server Settings (server enabled; port and password must match the agent config obs_addr and obs_password); a second OBS was not started", pid, cfg.ObsAddr)
 	}
 	log.Println("obs: launching", cfg.ObsPath)
 	cmd := exec.Command(cfg.ObsPath, append([]string{"--disable-shutdown-check"}, cfg.ObsArgs...)...)
@@ -164,7 +164,7 @@ func ensureOBS() (*goobs.Client, error) {
 	if c, err := obsAwait(obsWait); err == nil {
 		return c, nil
 	}
-	return nil, fmt.Errorf("OBS launched but its websocket %s does not answer after %s: check Tools -> WebSocket Server Settings (enabled, port, password = obs_addr / obs_password)", cfg.ObsAddr, obsWait)
+	return nil, fmt.Errorf("OBS launched but its websocket %s does not answer after %s: check Tools -> WebSocket Server Settings (server enabled; port and password must match the agent config obs_addr and obs_password)", cfg.ObsAddr, obsWait)
 }
 
 func setOverlayURL(url string) {
