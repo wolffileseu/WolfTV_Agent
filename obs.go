@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"os/exec"
@@ -81,6 +82,53 @@ func killOwnOBS() {
 	_ = killProcessByName("obs64.exe")
 }
 
+// obsWait is how long a starting OBS gets to open its websocket. A portable
+// OBS with browser sources can need more than 30 s at a cold start.
+const obsWait = 60 * time.Second
+
+// obsLaunchMu serialises ensureOBS, so two callers at once (switch + start)
+// never launch two OBS.
+var obsLaunchMu sync.Mutex
+
+// obsCmdFromPath: the command line of a process runs obs_path (case and
+// slash direction ignored).
+func obsCmdFromPath(cmdline, obsPath string) bool {
+	norm := func(s string) string { return strings.ToLower(strings.ReplaceAll(s, "/", "\\")) }
+	return obsPath != "" && strings.Contains(norm(cmdline), norm(obsPath))
+}
+
+// obsRunningPID: an OBS of obs_path that is already running -- the one this
+// agent launched, or one started by hand or by an earlier agent run. 0 = none.
+func obsRunningPID() int {
+	if pid := int(obsPID.Load()); pid > 0 && pidAlive(pid) {
+		return pid
+	}
+	name := strings.TrimSuffix(filepath.Base(cfg.ObsPath), filepath.Ext(cfg.ObsPath))
+	if name == "" {
+		return 0
+	}
+	for _, p := range processCmdlines(name) {
+		if obsCmdFromPath(strings.Join(p.args, " "), cfg.ObsPath) {
+			return p.pid
+		}
+	}
+	return 0
+}
+
+// obsAwait polls the websocket until it answers or the wait is over.
+func obsAwait(d time.Duration) (*goobs.Client, error) {
+	deadline := time.Now().Add(d)
+	var err error
+	for time.Now().Before(deadline) {
+		time.Sleep(2 * time.Second)
+		var c *goobs.Client
+		if c, err = obsClient(); err == nil {
+			return c, nil
+		}
+	}
+	return nil, err
+}
+
 func ensureOBS() (*goobs.Client, error) {
 	if !obsOn() {
 		return nil, errOBSOff
@@ -91,6 +139,20 @@ func ensureOBS() (*goobs.Client, error) {
 	if cfg.ObsPath == "" {
 		return nil, errors.New("obs not reachable and obs_path not configured")
 	}
+	obsLaunchMu.Lock()
+	defer obsLaunchMu.Unlock()
+	if c, err := obsClient(); err == nil { // another caller started it meanwhile
+		return c, nil
+	}
+	// Never a second OBS of the same obs_path: with --multi Windows lets it
+	// start, and every failed switch used to add one more.
+	if pid := obsRunningPID(); pid > 0 {
+		log.Printf("obs: %s already runs (pid %d) but websocket %s does not answer -- waiting, not starting a second OBS", cfg.ObsPath, pid, cfg.ObsAddr)
+		if c, err := obsAwait(obsWait); err == nil {
+			return c, nil
+		}
+		return nil, fmt.Errorf("OBS runs (pid %d) but its websocket %s does not answer: in that OBS check Tools -> WebSocket Server Settings (enabled, port, password = obs_addr / obs_password); a second OBS was not started", pid, cfg.ObsAddr)
+	}
 	log.Println("obs: launching", cfg.ObsPath)
 	cmd := exec.Command(cfg.ObsPath, append([]string{"--disable-shutdown-check"}, cfg.ObsArgs...)...)
 	cmd.Dir = filepath.Dir(cfg.ObsPath)
@@ -99,14 +161,10 @@ func ensureOBS() (*goobs.Client, error) {
 	}
 	obsPID.Store(int64(cmd.Process.Pid))
 	go func() { _ = cmd.Wait(); obsPID.CompareAndSwap(int64(cmd.Process.Pid), 0) }()
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
-		time.Sleep(2 * time.Second)
-		if c, err := obsClient(); err == nil {
-			return c, nil
-		}
+	if c, err := obsAwait(obsWait); err == nil {
+		return c, nil
 	}
-	return nil, errors.New("obs launched but websocket not reachable after 30s")
+	return nil, fmt.Errorf("OBS launched but its websocket %s does not answer after %s: check Tools -> WebSocket Server Settings (enabled, port, password = obs_addr / obs_password)", cfg.ObsAddr, obsWait)
 }
 
 func setOverlayURL(url string) {
