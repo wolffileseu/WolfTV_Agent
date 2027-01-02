@@ -274,10 +274,13 @@ type procCmd struct {
 }
 
 // processCmdlines lists processes whose image name contains name, with their
-// command line (WMI).
+// executable path and command line (WMI). The path comes first because the
+// command line can be empty (another user's or an elevated process) while
+// the path still names the install -- ensureOBS needs it to see that an OBS
+// of obs_path already runs.
 func processCmdlines(name string) []procCmd {
 	b, _ := runBounded(15*time.Second, "powershell", "-NoProfile", "-NonInteractive", "-Command",
-		"Get-CimInstance Win32_Process -Filter \"Name like '%"+strings.ReplaceAll(name, "'", "")+"%'\" | ForEach-Object { \"$($_.ProcessId)`t$($_.Name)`t$($_.CommandLine)\" }")
+		"Get-CimInstance Win32_Process -Filter \"Name like '%"+strings.ReplaceAll(name, "'", "")+"%'\" | ForEach-Object { \"$($_.ProcessId)`t$($_.Name)`t$($_.ExecutablePath) $($_.CommandLine)\" }")
 	var out []procCmd
 	for _, l := range strings.Split(strings.ReplaceAll(string(b), "\r", ""), "\n") {
 		f := strings.SplitN(l, "\t", 3)
